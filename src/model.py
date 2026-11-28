@@ -11,6 +11,7 @@ import inspect
 from utils import unique_indices
 import torch.nn.functional as F
 import isoext as ix
+from config import cfg
 
 
 SdfType = Callable[..., torch.Tensor]
@@ -163,25 +164,14 @@ class Population:
     params: torch.Tensor # (N, M, 1, 1) params for each function (not all are used for every function type)
     
     
-    def train(self, verts: torch.Tensor, normals: torch.Tensor, n_iter: int, max_nodes_per_batch: int, mut_p: float, mut_std: float, mut_max_angle: float, species_thresh: float, 
-              do_fitness_sharing: bool, keep_best: int, callback: Callable[[int, int, int, int, torch.Tensor, torch.Tensor, torch.Tensor, list[SDF]], None], summary_count: int,
-          refine_every: int = 10, refine_steps: int = 10, refine_lr: float = 1e-2):
+    def train(self, verts: torch.Tensor, callback: Callable[[int, int, int, torch.Tensor, torch.Tensor, torch.Tensor, list[SDF]], None], normals: torch.Tensor | None = None):
 
         """Main training loop
 
         Args:
             verts (torch.Tensor): Target model to match (1, V, 3)
             normals (torch.Tensor): Target model to match (1, V, 3)
-            n_iter (int): Max iterations
-            max_nodes_per_batch (int): Maximum nodes per batch, only affects performance
-            mut_p (float): Probability each node recieves mutation
-            mut_std (float): Standard deviation of node mutation
-            mut_max_angle (float): Maximum range of rotation mutation
-            species_thresh (float): Threshold for color similarity for two individuals to be considered the same species
-            do_fitness_sharing (bool): Whether to apply a fitness sharing correction
-            keep_best (int): How many of the best individuals to keep in the population
-            callback (Callable[[int, int, int, int, torch.Tensor, torch.Tensor, torch.Tensor | None, list[SDF]], None]): Callback function
-            summary_count (int): Number of species to report on each time callback is called
+            callback (Callable[...]): Callback function
         """
         
         P = len(self.population)
@@ -190,37 +180,47 @@ class Population:
         species_colors = self.colors.clone() # (S, C), species color per species, sorted by fitness of best member
         species_reps = species_labels.clone() # (S,) population index of best member of each species
         
-        for i in range(n_iter):
-            if refine_every > 0 and i % refine_every == 0:
-                before, after = self.grad_desc(verts, normals, max_nodes_per_batch, refine_steps, refine_lr)
+        for i in range(cfg.train.n_iter):
+            if cfg.train.refine and i % cfg.train.refine.refine_every == 0:
+                before, after = self.grad_desc(verts, cfg.train.refine.refine_steps, cfg.train.refine.refine_lr, normals)
                 #print(f"Refine: mean loss {before:.5g} -> {after:.5g}")
-        
-            batches = self.gen_batches(max_nodes_per_batch)
-            loss = self.evaluate(verts, batches, 0.1, normals).clamp_max(1e20)
+
+            batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
+            if cfg.loss.normal_weight > 0:
+                loss = self.evaluate(verts, batches, normals).clamp_max(1e20)
+            else:
+                loss = self.evaluate(verts, batches, deduplicate=True).clamp_max(1e20)
             
-            # ranking based fitness (maybe not optimal, research needed)
+            # ranking based fitness
             order = torch.argsort(loss, descending=False, stable=True)
             fitness = torch.empty_like(loss)
             fitness[order] = torch.arange(P, 0, -1, device=loss.device, dtype=loss.dtype)
             
             # species tracking
-            species_colors, species_labels, species_reps, species_counts = self.update_species(order, species_colors, species_thresh)
+            species_colors, species_labels, species_reps, species_counts = self.update_species(order, species_colors)
             
             # trigger callback
-            callback(i+1, n_iter, P, species_reps.numel(), species_counts, loss[species_reps[:summary_count]], 
-                     species_colors[:summary_count, :3].clip(0.0, 1.0), [self.get_individual(i) for i in species_reps[:summary_count]])
+            callback(
+                i+1, 
+                P, 
+                species_reps.numel(), 
+                species_counts, 
+                loss[species_reps[:cfg.report.summary_count]], 
+                species_colors[:cfg.report.summary_count, :3].clip(0.0, 1.0), 
+                [self.get_individual(i) for i in species_reps[:cfg.report.summary_count]]
+            )
             
             # strategy to preserve diversity (suggested by LLM, research needed)
-            if do_fitness_sharing:
+            if cfg.train.fitness_sharing:
                 fitness /= species_counts[species_labels].to(self.dtype)
             
-            keep = species_reps[:keep_best]
+            keep = species_reps[:cfg.train.keep_best]
             self.crossover(fitness, keep)
             # kept individuals are placed at population[:|keep|]
-            self.mutate(mut_p, mut_std, mut_max_angle, keep=torch.arange(keep.numel()))
+            self.mutate(cfg.train.mut_p, cfg.train.mut_std, cfg.train.mut_max_angle, keep=torch.arange(keep.numel()))
     
     
-    def update_species(self, fitness_order: torch.Tensor, colors: torch.Tensor, thresh: float):
+    def update_species(self, fitness_order: torch.Tensor, colors: torch.Tensor):
         """Tracks species updates"""
         P = len(self.population)
         
@@ -228,7 +228,7 @@ class Population:
         dists = torch.cdist(colors, self.colors) # (S, P)
         species_distance, nearest_species = torch.min(dists, dim=0) # (P,), (P,)
 
-        surviving_mask = species_distance < thresh
+        surviving_mask = species_distance < cfg.train.species_thresh
         new_idx = (~surviving_mask).nonzero(as_tuple=True)[0] # (N_new,)
         
         # compact surviving species IDs to contiguous [0, S_surv)
@@ -286,49 +286,39 @@ class Population:
         return SDF(nodes, self.colors[idx])
         
     
-    def __init__(self, 
-            pop_size: int, 
-            std: float,
-            p_add: float, 
-            min_nodes: int, 
-            max_nodes: int, 
-            func_weights: list[float], 
-            device: torch.device | str, 
-            dtype: torch.dtype
-        ):
+    def __init__(self, device: torch.device, dtype: torch.dtype):
         
         self.dtype = dtype
-        self.device = torch.device(device)
-        weights = torch.tensor(func_weights, device=self.device, dtype=dtype)
+        self.device = device
+        weights = torch.tensor(cfg.init.func_weights, device=self.device, dtype=dtype)
         
         # figure out how many nodes each individual has
-        self.node_counts = torch.randint(min_nodes, max_nodes + 1, (pop_size,), device=self.device, dtype=torch.int64)
+        self.node_counts = torch.randint(cfg.init.min_nodes, cfg.init.max_nodes + 1, (cfg.train.pop_size,), device=self.device, dtype=torch.int64)
         counts_cpu = self.node_counts.tolist()
         self.node_to_indiv = torch.repeat_interleave(
-            torch.arange(pop_size, device=self.device, dtype=torch.int64),
+            torch.arange(cfg.train.pop_size, device=self.device, dtype=torch.int64),
             self.node_counts,
         )
         N = self.node_to_indiv.shape[0]
         
         self.population = list(torch.split(torch.arange(N, device=self.device), counts_cpu))
-        self.colors = torch.randn((pop_size, COLOR_DIM), device=self.device, dtype=self.dtype)
+        self.colors = torch.randn((cfg.train.pop_size, COLOR_DIM), device=self.device, dtype=self.dtype)
         
         # generate per node stuff
         self.func_ids = torch.multinomial(weights, N, replacement=True)
         self.ids = torch.rand((N,), device=self.device, dtype=self.dtype)
         self.rotations = quat_random(N, torch.pi, device=self.device, dtype=self.dtype)
-        self.translations = torch.normal(0.0, std, (N, 1, 3), device=self.device, dtype=self.dtype)
-        self.inflates = torch.normal(0.0, std, (N, 1), device=self.device, dtype=self.dtype)
-        self.smoothings = torch.normal(0.0, std,(N, 1), device=self.device, dtype=self.dtype)
-        self.signs = torch.where(torch.rand((N, 1)) < p_add, 1.0, -1.0).to(self.dtype).to(self.device)
-        self.params = torch.normal(0.0, std, (N, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
+        self.translations = torch.normal(0.0, cfg.init.std, (N, 1, 3), device=self.device, dtype=self.dtype)
+        self.inflates = torch.normal(0.0, cfg.init.std, (N, 1), device=self.device, dtype=self.dtype)
+        self.smoothings = torch.normal(0.0, cfg.init.std,(N, 1), device=self.device, dtype=self.dtype)
+        self.signs = torch.where(torch.rand((N, 1)) < cfg.init.p_add, 1.0, -1.0).to(self.dtype).to(self.device)
+        self.params = torch.normal(0.0, cfg.init.std, (N, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
 
 
     def evaluate(
         self,
         verts: torch.Tensor,
         batches: list[torch.Tensor],
-        normal_weight: float = 0.0,
         target_normals: torch.Tensor | None = None,
         backward: bool = False,
         deduplicate: bool = False,
@@ -337,7 +327,7 @@ class Population:
         Returns the loss of each individual on input verts
         (1, V, 3) -> (P,)
         """
-        use_normal = normal_weight > 0.0
+        use_normal = cfg.loss.normal_weight > 0.0
         if use_normal and deduplicate:
             raise ValueError("Set deduplicate=False when normal_weight > 0.")
         if use_normal and target_normals is None:
@@ -409,7 +399,10 @@ class Population:
                 # loss calculations #
                 #####################
                 
+                # sdf loss
                 batch_loss = torch.sum(torch.square(indiv_sdfs), dim=1)
+                
+                # normal alignment loss
                 if use_normal:
                     assert(target_normals is not None)
                     assert(batch_verts is not None)
@@ -425,9 +418,28 @@ class Population:
                     grad_norm = torch.sqrt(torch.sum(torch.square(grads), dim=-1) + 1e-12)  # (B, V)
                     normals = grads / grad_norm.unsqueeze(-1)
                     normal_error = torch.sum(1.0 - (normals*target_normals).sum(dim=-1), dim=1)
-                    batch_loss += normal_weight*normal_error
+                    batch_loss += cfg.loss.normal_weight*normal_error
+                
+                # smoothing regularization
+                if cfg.loss.smoothing_weight > 0:
+                    batch_indiv = torch.repeat_interleave(
+                        torch.arange(B, device=self.device, dtype=torch.int64), bcounts
+                    )
 
-                batch_loss *= 1 + 0.1 * bcounts
+                    # Effective smoothing per node (root node at boffsets[b] is never used in sdUnion)
+                    node_k = self.smoothings[bnodes].squeeze(-1)  # (K,)
+                    active_mask = torch.ones_like(node_k, dtype=torch.bool)
+                    active_mask[boffsets] = False
+                    active_k = torch.where(active_mask, node_k, 0.0)
+
+                    indiv_smooth = torch.zeros(B, device=self.device, dtype=self.dtype).index_add(
+                        0, batch_indiv, active_k.abs()
+                    )
+                    
+                    batch_loss += cfg.loss.smoothing_weight*indiv_smooth
+
+                # node count regularization
+                batch_loss *= 1 + 0.1*bcounts
 
                 if backward:
                     batch_loss.sum().backward()
@@ -439,17 +451,16 @@ class Population:
     def grad_desc(
         self,
         verts: torch.Tensor,
-        normals: torch.Tensor,
-        max_nodes_per_batch: int,
-        steps: int = 10,
-        lr: float = 1e-2,
+        steps: int,
+        lr: float,
+        normals: torch.Tensor | None = None,
     ) -> tuple[float, float]:
         """
         Runs Adam on the continuous tensors listed in GRAD_DESC_FIELDS without node
         deduplication, keeping updates per individual only if loss improves.
         Returns (mean loss before, mean loss after) over the population.
         """
-        batches = self.gen_batches(max_nodes_per_batch)
+        batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
 
         saved = {n: getattr(self, n).detach().clone() for n in GRAD_DESC_FIELDS}
         tensors = [getattr(self, n) for n in GRAD_DESC_FIELDS]
@@ -461,7 +472,7 @@ class Population:
         start_losses: torch.Tensor | None = None
         for step in range(steps):
             opt.zero_grad(set_to_none=True)
-            losses = self.evaluate(verts, batches, 0.1, normals, backward=True)
+            losses = self.evaluate(verts, batches, normals, backward=True)
             if step == 0:
                 start_losses = losses.clone()
 
@@ -481,7 +492,7 @@ class Population:
 
         # Accept-if-better per candidate
         with torch.no_grad():
-            final = self.evaluate(verts, batches, 0.1, normals, backward=False)
+            final = self.evaluate(verts, batches, normals, backward=False)
             worse = ~(final <= start_losses)            # NaN counts as worse
             node_worse = worse[self.node_to_indiv]      # (N,)
 
@@ -509,13 +520,13 @@ class Population:
         return start_losses.mean().item(), kept.mean().item()
 
 
-    def refine_top(self, verts: torch.Tensor, normals: torch.Tensor, max_nodes_per_batch: int = 256, top_k: int = 5, steps: int = 300, lr: float = 1e-2):
+    def refine_top(self, verts: torch.Tensor, normals: torch.Tensor | None = None):
         """Keeps only the top_k lowest-loss individuals and runs deep gradient descent on them."""
         # find top_k candidates with lowest loss
         with torch.no_grad():
-            batches = self.gen_batches(max_nodes_per_batch)
-            losses = self.evaluate(verts, batches, 0.1, normals)
-            top_indivs = torch.topk(losses, k=min(top_k, losses.numel()), largest=False).indices
+            batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
+            losses = self.evaluate(verts, batches, normals)
+            top_indivs = torch.topk(losses, k=min(cfg.output.top_k, losses.numel()), largest=False).indices
 
         # create bool mask for nodes belonging to top_indivs
         node_mask = torch.isin(self.node_to_indiv, top_indivs)
@@ -535,12 +546,12 @@ class Population:
         indiv_map[top_indivs] = torch.arange(top_indivs.numel(), device=self.device)
         self.node_to_indiv = indiv_map[self.node_to_indiv]
 
-        stats = self.grad_desc(verts, normals, max_nodes_per_batch, steps=steps, lr=lr)
+        stats = self.grad_desc(verts, cfg.output.steps, cfg.output.lr, normals)
 
         # Re-order self.population so index 0 is guaranteed to be the best
         with torch.no_grad():
-            batches = self.gen_batches(max_nodes_per_batch)
-            final_losses = self.evaluate(verts, batches, 0.1, normals)
+            batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
+            final_losses = self.evaluate(verts, batches, normals)
             order = torch.argsort(final_losses, descending=False)
             self.population = [self.population[i] for i in order.tolist()]
             if hasattr(self, "colors"):

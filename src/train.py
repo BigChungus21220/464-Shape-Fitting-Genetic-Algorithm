@@ -1,14 +1,16 @@
 # main genetic algorithm loop
 
-from mesh_utils import reconstruct_sdf, resample_mesh
 import torch
 import trimesh
-from model import Population, SDF
 import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 import json
 import shutil
+
+from mesh_utils import reconstruct_sdf, resample_mesh
+from config import cfg
+from model import Population, SDF
 
 shapes = [
     'datasets/shapes/dog.obj',
@@ -21,36 +23,14 @@ shapes = [
 def simpson_index(N: int, n: torch.Tensor):
     return 1 - torch.sum(n*(n - 1)).detach().cpu().item()/(N*(N - 1))
 
-def run(
-    shape: str = shapes[3],
-    resample: int | None = 1000,
-    n_iter: int = 500,
-    pop_size: int = 1000,
-    summary_count: int = 10,
-    min_nodes: int = 5,
-    max_nodes: int = 20,
-    mut_p: float = 0.01,
-    mut_std: float = 0.01,
-    mut_max_angle: float = 0.005,
-    keep_best: int = 2,
-    species_thresh: float = 0.5,
-    fitness_sharing: bool = False,
-    max_nodes_per_batch: int = 256,
-    refine_every: int = 0, # 0 = no gradient refinement (baseline run)
-    refine_steps: int = 5,
-    refine_lr: float = 1e-2,
-    final_top_k: int = 5,
-    final_steps: int = 300,
-    plot_every: int = 10,
-    save_every: int = 50,
-    fig_path: Path = Path("output/loss_history.png"),
-    models_path: Path = Path("output/models"),
-    padding: float = 0.05, # percent padding to add to reconstruction bounds
-    reconstruction_resolution: int = 200,
-    device: str | None = None,
-    seed: int | None = None,
-):
+def run(shape: str, out_folder: str):
+    folder = Path(out_folder)
+    folder.mkdir(exist_ok=True, parents=True)
+    
+    models_path = folder / cfg.report.models_path
     models_path.mkdir(exist_ok=True, parents=True)
+    
+    fig_path = folder / "loss_history.png"
 
     for item in models_path.iterdir():
         if item.is_dir():
@@ -58,35 +38,33 @@ def run(
         else:
             item.unlink()
     
-    if seed is not None:
-        torch.manual_seed(seed)
-        np.random.seed(seed)
+    if cfg.setup.seed is not None:
+        torch.manual_seed(cfg.setup.seed)
+        np.random.seed(cfg.setup.seed)
 
-    device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+    device = torch.device(cfg.setup.device or ('cuda' if torch.cuda.is_available() else 'cpu'))
     dtype = torch.float32
-    fig_path = Path(fig_path)
-    fig_path.parent.mkdir(parents=True, exist_ok=True)
 
     mesh: trimesh.Trimesh = trimesh.load(shape, force='mesh') # type: ignore
     bounds: tuple[list[float], list[float]] = mesh.bounds
     size = [bounds[1][i] - bounds[0][i] for i in range(3)]
-    lower = [(bounds[0][i] - size[i]*padding) for i in range(3)]
-    upper = [(bounds[1][i] + size[i]*padding) for i in range(3)]
+    lower = [(bounds[0][i] - size[i]*cfg.preproc.padding) for i in range(3)]
+    upper = [(bounds[1][i] + size[i]*cfg.preproc.padding) for i in range(3)]
     
-    if resample is None:
+    if cfg.preproc.resample is None:
         verts = torch.tensor(mesh.vertices, device=device, dtype=dtype).unsqueeze(0)
         normals = torch.tensor(mesh.vertex_normals, device=device, dtype=dtype).unsqueeze(0)
     else:
         tris = torch.tensor(mesh.triangles, device=device, dtype=dtype)
         tri_normals = torch.tensor(mesh.face_normals, device=device, dtype=dtype)
-        verts, normals = resample_mesh(tris, tri_normals, resample)
+        verts, normals = resample_mesh(tris, tri_normals, cfg.preproc.resample)
         verts = verts.unsqueeze(0)
         normals = normals.unsqueeze(0)
 
-    loss_history = np.zeros((n_iter, summary_count))
-    color_history = np.zeros((n_iter, summary_count, 3))
+    loss_history = np.zeros((cfg.train.n_iter, cfg.report.summary_count))
+    color_history = np.zeros((cfg.train.n_iter, cfg.report.summary_count, 3))
 
-    def callback(iter: int, max_iter: int, population: int, species_count: int, species_populations: torch.Tensor, losses: torch.Tensor, colors: torch.Tensor | None, sdfs: list[SDF]):
+    def callback(iter: int, population: int, species_count: int, species_populations: torch.Tensor, losses: torch.Tensor, colors: torch.Tensor | None, sdfs: list[SDF]):
         """
         Args:
             iter (int): Generation number (starting at 1)
@@ -101,21 +79,21 @@ def run(
         
         loss_summary = ", ".join([f"{loss:.5g}" for loss in losses.detach().cpu().tolist()])
         node_count = sum(len(sdf.nodes) for sdf in sdfs)/len(sdfs)
-        print(f"Generation {iter}/{max_iter} -- Species: {species_count}, Avg Nodes: {node_count:.5g}, Simpson's Index: {simpson_index(population, species_populations):.5g}, Top {summary_count} species:\nLoss: {loss_summary}\n")
+        print(f"Generation {iter}/{cfg.train.n_iter} -- Species: {species_count}, Avg Nodes: {node_count:.5g}, Simpson's Index: {simpson_index(population, species_populations):.5g}, Top {cfg.report.summary_count} species:\nLoss: {loss_summary}\n")
         loss_history[iter-1] = losses.detach().cpu().numpy()
         if colors is not None:
             color_history[iter-1] = colors.detach().cpu().numpy()
 
-        if iter % plot_every == 0 or iter == max_iter:
-            plot_loss(iter, max_iter)
+        if iter % cfg.report.plot_every == 0 or iter == cfg.train.n_iter:
+            plot_loss(iter)
             
-        if iter % save_every == 0:
+        if iter % cfg.report.save_every == 0:
             write_model_files(iter, sdfs)
 
 
-    def plot_loss(iter: int, max_iter: int):
+    def plot_loss(iter: int):
         y = loss_history[:iter]
-        x = np.repeat(np.arange(iter)[:,None], summary_count, axis=(1))
+        x = np.repeat(np.arange(iter)[:,None], cfg.report.summary_count, axis=(1))
         rgb = color_history[:iter]
 
         fig, ax = plt.subplots(figsize=(10, 6))
@@ -131,7 +109,7 @@ def run(
         ax.set_yscale("log")
         ax.set_xlabel("Epoch")
         ax.set_ylabel("Loss")
-        ax.set_title(f"Population Loss History (Epoch {iter}/{max_iter})")
+        ax.set_title(f"Population Loss History (Epoch {iter}/{cfg.train.n_iter})")
         ax.grid(True, which="both", linestyle="--", alpha=0.3)
 
         fig.savefig(fig_path, dpi=150, bbox_inches="tight")
@@ -150,7 +128,7 @@ def run(
                 json.dump(sdf.serialize(), f, indent=4)
                 
             output_model = output_path.joinpath(f"sdf-{i + 1}.obj")
-            verts, tris = reconstruct_sdf(sdf, lower, upper, reconstruction_resolution)
+            verts, tris = reconstruct_sdf(sdf, lower, upper, cfg.report.reconstruction_resolution)
             mesh = trimesh.Trimesh(vertices=verts.detach().cpu().tolist(), faces=tris.detach().cpu().tolist())
             mesh.export(output_model)
             
@@ -159,48 +137,14 @@ def run(
         
 
 
-    population = Population(
-        pop_size = pop_size,
-        std = 1.0,
-        p_add = 0.9,
-        min_nodes = min_nodes,
-        max_nodes = max_nodes,
-        func_weights = [1.0]*6, # you can use this as a mask to disable specific functions
-        device = device,
-        dtype = dtype
-    )
+    population = Population(device = device, dtype = dtype)
 
-    population.train(
-        verts,
-        normals,
-        n_iter = n_iter,
-        max_nodes_per_batch = max_nodes_per_batch,
-        mut_p = mut_p,
-        mut_std = mut_std,
-        mut_max_angle = mut_max_angle,
-        callback = callback,
-        summary_count = summary_count,
-        do_fitness_sharing = fitness_sharing,
-        keep_best = keep_best,
-        species_thresh = species_thresh,
-        refine_every = refine_every,
-        refine_steps = refine_steps,
-        refine_lr = refine_lr,
-    )
+    population.train(verts, callback, normals)
 
-    if final_steps > 0 and final_top_k > 0:
+    if cfg.output.steps > 0 and cfg.output.top_k > 0:
         population.refine_top(
             verts,
-            normals,
-            max_nodes_per_batch = max_nodes_per_batch,
-            top_k = final_top_k,
-            steps = final_steps,
-            lr = refine_lr,
+            normals
         )
 
     return population
-
-# Alternative run method
-# python src/train.py
-if __name__ == "__main__":
-    run()

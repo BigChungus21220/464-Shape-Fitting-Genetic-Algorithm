@@ -47,6 +47,8 @@ Run `python src/main.py --help` for the full list. Common flags:
     - k should be small
     - node count should be low
   - occupancy loss
+- improve hyper parameter / config
+  - goal: stop passing hyperparmeters everywhere and put them in one well organized file
 
 ## Current strategy
 
