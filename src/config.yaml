@@ -12,7 +12,7 @@ report:
   reconstruction_resolution: 200
 
 init:
-  std: 1.0
+  std: 0.025
   min_nodes: 3
   max_nodes: 20
   p_add: 0.9

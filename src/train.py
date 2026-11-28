@@ -173,8 +173,8 @@ def run(shape: str, run_dir: Path):
 
     extent = verts.abs().amax().item() # largest half-width of the target
     population = Population(
-        std = 0.25*extent,
-        p_add = 0.9,
+        std = cfg.init.std*extent,
+        p_add = cfg.init.p_add,
         min_nodes = cfg.init.min_nodes,
         max_nodes = cfg.init.max_nodes,
         func_weights = cfg.init.func_weights, # you can use this as a mask to disable specific functions
