@@ -2,6 +2,8 @@
 
 import argparse
 from pathlib import Path
+from datetime import datetime
+import shutil
 
 from config import cfg
 from train import run, shapes
@@ -12,14 +14,23 @@ def main():
     parser = argparse.ArgumentParser(description="Fit a shape with a genetic algorithm.")
     parser.add_argument("shape", help=f"one of {list(SHAPE_NAMES)} or a path to a mesh file")
     parser.add_argument("-c", "--config", default="src/config.yaml", help="config file")
-    parser.add_argument("-o", "--out", default="output/", help="output folder")
+    parser.add_argument("-o", "--out-dir", default="output/", help="base output dir; each run writes to <out-dir>/<timestamp>/ (default: output)")
     args = parser.parse_args()
-    
+
     cfg.load(args.config)
+    
+    # each run gets its own timestamped folder: <out_dir>/<YYYY-MM-DD_HH-MM-SS>/
+    run_dir = Path(args.out_dir)/datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    run_dir.mkdir(parents=True, exist_ok=False)
+    shutil.copy2(args.config, run_dir/"config.yaml")
+    print(f"Writing output to {run_dir}")
+
+    shape = SHAPE_NAMES.get(args.shape, args.shape)
+    assert shape is not None
 
     run(
-        shape=SHAPE_NAMES.get(args.shape, args.shape),
-        out_folder=args.out
+        shape=shape,
+        run_dir=run_dir
     )
 
 

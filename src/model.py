@@ -286,14 +286,22 @@ class Population:
         return SDF(nodes, self.colors[idx])
         
     
-    def __init__(self, device: torch.device, dtype: torch.dtype):
+    def __init__(self, 
+            std: float,
+            p_add: float, 
+            min_nodes: int, 
+            max_nodes: int, 
+            func_weights: list[float], 
+            device: torch.device, 
+            dtype: torch.dtype
+        ):
         
         self.dtype = dtype
         self.device = device
-        weights = torch.tensor(cfg.init.func_weights, device=self.device, dtype=dtype)
+        weights = torch.tensor(func_weights, device=self.device, dtype=dtype)
         
         # figure out how many nodes each individual has
-        self.node_counts = torch.randint(cfg.init.min_nodes, cfg.init.max_nodes + 1, (cfg.train.pop_size,), device=self.device, dtype=torch.int64)
+        self.node_counts = torch.randint(min_nodes, max_nodes + 1, (cfg.train.pop_size,), device=self.device, dtype=torch.int64)
         counts_cpu = self.node_counts.tolist()
         self.node_to_indiv = torch.repeat_interleave(
             torch.arange(cfg.train.pop_size, device=self.device, dtype=torch.int64),
@@ -308,11 +316,11 @@ class Population:
         self.func_ids = torch.multinomial(weights, N, replacement=True)
         self.ids = torch.rand((N,), device=self.device, dtype=self.dtype)
         self.rotations = quat_random(N, torch.pi, device=self.device, dtype=self.dtype)
-        self.translations = torch.normal(0.0, cfg.init.std, (N, 1, 3), device=self.device, dtype=self.dtype)
-        self.inflates = torch.normal(0.0, cfg.init.std, (N, 1), device=self.device, dtype=self.dtype)
-        self.smoothings = torch.normal(0.0, cfg.init.std,(N, 1), device=self.device, dtype=self.dtype)
-        self.signs = torch.where(torch.rand((N, 1)) < cfg.init.p_add, 1.0, -1.0).to(self.dtype).to(self.device)
-        self.params = torch.normal(0.0, cfg.init.std, (N, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
+        self.translations = torch.normal(0.0, std, (N, 1, 3), device=self.device, dtype=self.dtype)
+        self.inflates = torch.normal(0.0, std, (N, 1),device=self.device, dtype=self.dtype)
+        self.smoothings = torch.normal(0.0, std,(N, 1), device=self.device, dtype=self.dtype)
+        self.signs = torch.where(torch.rand((N, 1)) < p_add, 1.0, -1.0).to(self.dtype).to(self.device)
+        self.params = torch.normal(0.0, std, (N, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
 
 
     def evaluate(
@@ -381,7 +389,8 @@ class Population:
 
                 # step over all indiv nodes at once
                 first_idx = bnodes_to_unique[boffsets] if bnodes_to_unique is not None else boffsets
-                indiv_sdfs = inflated_sdfs[first_idx]  # (B, V)
+                # apply the first node's sign, matching SDF.__call__
+                indiv_sdfs = self.signs[bnodes[boffsets]] * inflated_sdfs[first_idx]  # (B, V)
 
                 for i in range(1, max_bcount):
                     valid_idx = (i < bcounts).nonzero(as_tuple=True)[0]  # B -> R
@@ -538,7 +547,10 @@ class Population:
         old_to_new = torch.full((node_mask.numel(),), -1, device=self.device, dtype=torch.int64)
         old_to_new[node_mask] = torch.arange(int(node_mask.sum()), device=self.device)
         self.population = [old_to_new[self.population[i]] for i in top_indivs.tolist()]
-
+        self.pop_size = len(self.population)
+        
+        if hasattr(self, "node_counts"):
+            self.node_counts = self.node_counts[top_indivs]
         if hasattr(self, "colors"):
             self.colors = self.colors[top_indivs]
 
