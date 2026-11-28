@@ -2,6 +2,8 @@
 
 import torch
 
+def charbonnier_loss(value: torch.Tensor, eps: float):
+    return torch.sqrt(torch.square(value) + eps**2) - eps
 
 def unique_indices(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """

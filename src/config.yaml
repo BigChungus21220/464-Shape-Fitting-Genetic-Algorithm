@@ -1,13 +1,16 @@
 %YAML 1.1
 ---
 preproc:
-  resample: 1000 # number of vertices when resampling, int (or null to use original vertices)
+  resample: # struct or null to use original vertices
+    area: 700 # num vertices to sample from surface
+    edges: 300 # number of vertices to sample from edges
+    edge_bias: 2
   padding: 0.05 # percent padding to add to reconstruction bounds
 
 report:
   summary_count: 10 # number of top species to report
   plot_every: 10
-  save_every: 50
+  save_every: 20
   models_path: models/
   reconstruction_resolution: 200
 
@@ -25,17 +28,18 @@ train:
   mut_std: 0.1
   mut_max_angle: 0.01
   keep_best: 2
-  species_thresh: 0.5
-  fitness_sharing: false
+  species_thresh: 0.5 # color similarity threshold for two individuals to be considered the same species
+  fitness_sharing: true # whether to divide fitness by species population to preserve diversity
   refine: # struct or null
     refine_every: 1
     refine_steps: 5
     refine_lr: 1.0e-2
 
 loss:
-  normal_weight: 0.1
-  smoothing_weight: 0.1
-  node_count_weight: 0.1
+  normal_weight: 0.001
+  smoothing_weight: 0.001
+  node_count_weight: 0.05
+  charbonnier_eps: 0.001
 
 setup:
   max_nodes_per_batch: 256
@@ -46,4 +50,4 @@ output:
   top_k: 5
   steps: 300
   lr: 1.0e-2
-  reconstruction_resolution: 500
+  reconstruction_resolution: 200

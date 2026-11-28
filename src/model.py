@@ -1,17 +1,16 @@
 # crossover / mutation operators, gene definitions
 
 from dataclasses import dataclass
-from utils import quat_multiply
 from collections.abc import Callable
 from typing import cast, Any
-from utils import quat_random, quat_apply
 import torch
-from sdf import sdUnion, sdBox, sdRingSegment, sdSegment, sdCappedCylinder, sdCappedCone, sdPoint
 import inspect
-from utils import unique_indices
 import torch.nn.functional as F
 import isoext as ix
+
 from config import cfg
+from sdf import sdUnion, sdBox, sdRingSegment, sdSegment, sdCappedCylinder, sdCappedCone, sdPoint
+from utils import quat_random, quat_multiply, quat_apply, unique_indices, charbonnier_loss
 
 
 SdfType = Callable[..., torch.Tensor]
@@ -182,14 +181,14 @@ class Population:
         
         for i in range(cfg.train.n_iter):
             if cfg.train.refine and i % cfg.train.refine.refine_every == 0:
-                before, after = self.grad_desc(verts, cfg.train.refine.refine_steps, cfg.train.refine.refine_lr, normals)
-                #print(f"Refine: mean loss {before:.5g} -> {after:.5g}")
-
-            batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
-            if cfg.loss.normal_weight > 0:
-                loss = self.evaluate(verts, batches, normals).clamp_max(1e20)
+                # grad evals the final loss to decide which updates to keep, so we may as well reuse it
+                loss = self.grad_desc(verts, cfg.train.refine.refine_steps, cfg.train.refine.refine_lr, normals)
             else:
-                loss = self.evaluate(verts, batches, deduplicate=True).clamp_max(1e20)
+                batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
+                if cfg.loss.normal_weight > 0:
+                    loss = self.evaluate(verts, batches, normals).clamp_max(1e20)
+                else:
+                    loss = self.evaluate(verts, batches, deduplicate=True).clamp_max(1e20)
             
             # ranking based fitness
             order = torch.argsort(loss, descending=False, stable=True)
@@ -210,7 +209,7 @@ class Population:
                 [self.get_individual(i) for i in species_reps[:cfg.report.summary_count]]
             )
             
-            # strategy to preserve diversity (suggested by LLM, research needed)
+            # strategy to preserve diversity
             if cfg.train.fitness_sharing:
                 fitness /= species_counts[species_labels].to(self.dtype)
             
@@ -409,7 +408,7 @@ class Population:
                 #####################
                 
                 # sdf loss
-                batch_loss = torch.sum(torch.square(indiv_sdfs), dim=1)
+                batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, cfg.loss.charbonnier_eps), dim=1)
                 
                 # normal alignment loss
                 if use_normal:
@@ -463,11 +462,11 @@ class Population:
         steps: int,
         lr: float,
         normals: torch.Tensor | None = None,
-    ) -> tuple[float, float]:
+    ) -> torch.Tensor:
         """
         Runs Adam on the continuous tensors listed in GRAD_DESC_FIELDS without node
         deduplication, keeping updates per individual only if loss improves.
-        Returns (mean loss before, mean loss after) over the population.
+        Returns updated losses.
         """
         batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
 
@@ -511,22 +510,11 @@ class Population:
             # Only assign new IDs to nodes that actually changed; preserve shared IDs on reverted individuals
             improved_nodes = (~node_worse).nonzero(as_tuple=True)[0]
             if improved_nodes.numel() > 0:
-                if self.ids.is_floating_point():
-                    self.ids[improved_nodes] = torch.rand(
-                        (improved_nodes.numel(),), device=self.device, dtype=self.ids.dtype
-                    )
-                else:
-                    self.ids[improved_nodes] = torch.randint(
-                        0,
-                        torch.iinfo(torch.int64).max,
-                        (improved_nodes.numel(),),
-                        device=self.device,
-                        dtype=self.ids.dtype,
-                    )
+                self.ids[improved_nodes] = torch.rand((improved_nodes.numel(),), device=self.device, dtype=self.ids.dtype)
 
             kept = torch.where(worse, start_losses, final)
 
-        return start_losses.mean().item(), kept.mean().item()
+        return kept
 
 
     def refine_top(self, verts: torch.Tensor, normals: torch.Tensor | None = None):

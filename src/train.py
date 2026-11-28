@@ -11,7 +11,7 @@ from metrics import ShapeMetrics
 
 from config import cfg
 from model import Population, SDF
-from mesh_utils import reconstruct_sdf, remove_double_sided, resample_mesh
+from mesh_utils import reconstruct_sdf, remove_double_sided, resample_mesh, resample_mesh_edges
 
 shapes = [
     'datasets/shapes/dog.obj',
@@ -25,7 +25,6 @@ def simpson_index(N: int, n: torch.Tensor):
     return 1 - torch.sum(n*(n - 1)).detach().cpu().item()/(N*(N - 1))
 
 def run(shape: str, run_dir: Path):
-    # each run gets its own timestamped folder: <out_dir>/<YYYY-MM-DD_HH-MM-SS>/
     fig_path = run_dir/"loss_history.png"
     models_path = run_dir/"models"
     models_path.mkdir()
@@ -44,6 +43,8 @@ def run(shape: str, run_dir: Path):
     device = torch.device(cfg.setup.device or ('cuda' if torch.cuda.is_available() else 'cpu'))
     dtype = torch.float32
 
+
+    # mesh loading and preprocessing
     mesh: trimesh.Trimesh = trimesh.load(shape, force='mesh') # type: ignore
     mesh = remove_double_sided(mesh) # otherwise sampled normals point in/out at random
     bounds: tuple[list[float], list[float]] = mesh.bounds
@@ -57,9 +58,12 @@ def run(shape: str, run_dir: Path):
     else:
         tris = torch.tensor(mesh.triangles, device=device, dtype=dtype)
         tri_normals = torch.tensor(mesh.face_normals, device=device, dtype=dtype)
-        verts, normals = resample_mesh(tris, tri_normals, cfg.preproc.resample)
-        verts = verts.unsqueeze(0)
-        normals = normals.unsqueeze(0)
+        surf_verts, surf_normals = resample_mesh(tris, tri_normals, cfg.preproc.resample.area)
+        edge_verts, edge_normals = resample_mesh_edges(tris, tri_normals, cfg.preproc.resample.edges, cfg.preproc.resample.edge_bias)
+        verts = torch.cat([surf_verts, edge_verts], dim=0).unsqueeze(0)
+        normals = torch.cat([surf_normals, edge_normals], dim=0).unsqueeze(0)
+
+
 
     print("Precomputing target samples for chamfer / IoU metrics...")
     metrics = ShapeMetrics(mesh, lower, upper, device=device, dtype=dtype)
@@ -68,6 +72,8 @@ def run(shape: str, run_dir: Path):
     with metrics_path.open("w", encoding="utf-8") as f:
         f.write("generation,loss,chamfer,iou\n")
 
+
+    # tracking init
     loss_history = np.zeros((cfg.train.n_iter, cfg.report.summary_count))
     chamfer_history = np.full(cfg.train.n_iter, np.nan)
     iou_history = np.full(cfg.train.n_iter, np.nan)
@@ -95,9 +101,9 @@ def run(shape: str, run_dir: Path):
         loss_summary = ", ".join([f"{loss:.5g}" for loss in losses.detach().cpu().tolist()])
         node_count = sum(len(sdf.nodes) for sdf in sdfs)/len(sdfs)
         print(f"Generation {iter}/{cfg.train.n_iter} -- Species: {species_count}, Avg Nodes: {node_count:.5g}, Simpson's Index: {simpson_index(population, species_populations):.5g}, Top {cfg.report.summary_count} species:\nLoss: {loss_summary}\nBest -- Chamfer: {m['chamfer']:.5g}, IoU: {m['iou']:.5g}\n")
-        loss_history[iter-1] = losses.detach().cpu().numpy()
+        loss_history[iter-1,:losses.numel()] = losses.detach().cpu().numpy()
         if colors is not None:
-            color_history[iter-1] = colors.detach().cpu().numpy()
+            color_history[iter-1,:losses.numel()] = colors.detach().cpu().numpy()
 
         if iter % cfg.report.plot_every == 0 or iter == cfg.train.n_iter:
             plot_loss(iter)

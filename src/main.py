@@ -19,14 +19,15 @@ def main():
 
     cfg.load(args.config)
     
+    shape = SHAPE_NAMES.get(args.shape, args.shape)
+    if not Path(shape).exists():
+        print(f"{args.shape} is not a valid path or model shorthand")
+    
     # each run gets its own timestamped folder: <out_dir>/<YYYY-MM-DD_HH-MM-SS>/
     run_dir = Path(args.out_dir)/datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     run_dir.mkdir(parents=True, exist_ok=False)
     shutil.copy2(args.config, run_dir/"config.yaml")
     print(f"Writing output to {run_dir}")
-
-    shape = SHAPE_NAMES.get(args.shape, args.shape)
-    assert shape is not None
 
     run(
         shape=shape,
