@@ -34,18 +34,7 @@ Run `python src/main.py --help` for the full list. Common flags:
 | `--seed` | random | Random seed, for reproducible runs |
 
 ## TODO
-- Compare reconstruction with other metrics
-  - try using true contour distance as loss
-  - add eikonal constraint (normal alignment loss, like in assignment 1)
-- research into GA selection strategies and decide on which we should be using
-- improve loss function
-  - apply eikonal loss
-  - add some regularization terms
-    - k should be small
-    - node count should be low
-  - occupancy loss
-- improve hyper parameter / config
-  - goal: stop passing hyperparmeters everywhere and put them in one well organized file
+
 
 ## Current strategy
 
