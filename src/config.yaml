@@ -25,7 +25,7 @@ train:
   n_iter: 500
   pop_size: 300
   mut_p: 0.01
-  mut_std: 0.1
+  mut_std: 0.05
   mut_max_angle: 0.01
   keep_best: 2
   species_thresh: 0.5 # color similarity threshold for two individuals to be considered the same species

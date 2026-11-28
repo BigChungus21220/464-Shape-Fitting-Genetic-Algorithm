@@ -183,7 +183,7 @@ def run(shape: str, run_dir: Path):
         p_add = cfg.init.p_add,
         min_nodes = cfg.init.min_nodes,
         max_nodes = cfg.init.max_nodes,
-        func_weights = cfg.init.func_weights, # you can use this as a mask to disable specific functions
+        func_weights = cfg.init.func_weights,
         device = device,
         dtype = dtype
     )

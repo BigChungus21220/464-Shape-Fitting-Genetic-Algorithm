@@ -1,0 +1,83 @@
+goal: map between shape classes in a natural way with the best fit
+
+all: oriented bounding rounded box, half the orignal inflate
+    ring segment -> box
+    segment -> box
+    cylinder -> box
+    cone -> box
+    point -> box
+
+
+box -> ring segment
+    ring axis along shortest dim
+    inflate = 1/2 shortest dim
+    best fitting ring segment
+segment -> ring segment
+    represent segment by a ~15 degree arc
+cylinder -> ring segment
+    use segment for mapping if long
+    or use torus if stubby
+cone -> ring segment
+    use cylinder mapping
+point -> ring segment
+    angle = random >= 180
+    radius = inflate/2
+    inflate = inflate/2
+
+
+box -> cylinder
+    squarest face becomes end cap
+    length is the remaining axis
+    same inflate
+ring segment -> cylinder
+    if angle < 180 degrees
+        cylinder between endpoints
+        radius = 1/2 inflate
+        inflate = 1/2 inflate
+    else
+        bounding cylinder
+        radius = radius + 1/2 inflate
+        inflate = 1/2 inflate
+segment -> cylinder
+    line segment aligned to cylinder axis
+cone -> cylinder
+    cylinder with radius = avg cone top and bottom radii
+    original inflate
+point -> cylinder
+    r = h/2 = inflate/2
+    inflate = inflate/2
+
+all: use same mapping as cylinder, then convert parameters to truncated cone params
+    box -> cone
+    ring segment -> cone
+    segment -> cone
+    cylinder -> cone
+    point -> cone
+
+
+box -> point
+    center point
+    inflate = avg size + inflate
+ring segment -> point
+    center of mass
+    same inflate
+segment -> point
+    center of mass
+    same inflate
+cylinder -> point
+    see box
+cone -> point
+    see cylinder
+
+box -> segment
+    l = longest dim
+    inflate = 1/2 shortest dim + inflate
+ring segment -> segment
+    segment between endpoints with same inflate
+cylinder -> segment
+    bounding capsule
+cone -> segment
+    bounding capsule
+point -> segment
+    length = inflate/2
+    inflate = inflate/2
