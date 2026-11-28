@@ -25,6 +25,7 @@ pillow==13.0.0
 Pygments==2.21.0
 pyparsing==3.3.3
 python-dateutil==4.0.0
+pyyaml==6.0.4
 requests==2.34.2
 rich==14.3.4
 scipy==1.18.1
