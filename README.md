@@ -34,7 +34,9 @@ Run `python src/main.py --help` for the full list. Common flags:
 | `--seed` | random | Random seed, for reproducible runs |
 
 ## TODO
-
+ - do shape conversion mutations
+   - have an LLM implement functions from conversions.txt, mapping an SDFNode to an SDFNode of another function type
+   - implement into the mutation function
 
 ## Current strategy
 
