@@ -1,7 +1,7 @@
 This folder reproduces Fayolle & Pasko's method: https://github.com/fayolle/csg_recovery_py
 
 `gp/`, `segmentation/` and `utils/` are his code (`gp/gp.py` is unmodified).
-`obj_to_xyzn.py`, `run_gp.py` and `extract_fayolle_meshes.py` were written for this project.
+`obj_to_xyzn.py`, `run_gp.py`, `extract_fayolle_meshes.py` and `evaluate_fayolle.py` were written for this project.
 
 ## Pre-check
 - Install the Python packages: `pip install -r requirements_baseline.txt`
@@ -27,6 +27,8 @@ mkdir -p out/csg_trees out/logs out/obj
   into meshes in `out/obj/`.
 
 ## Steps
+Commands are for a bash shell (Linux). PowerShell users need to adapt them.
+
 ### 1. Build segmentation program
 ```bash
 mkdir -p bin data out/ransac_segps out/csg_trees out/logs out/obj
@@ -83,6 +85,19 @@ python extract_fayolle_meshes.py
 
 Writes `out/obj/Fayolle_{shape}.obj`. Shapes that haven't finished are skipped.
 
+### 5. Evaluate (Chamfer and IoU)
+`evaluate_fayolle.py` was written for this project. It reuses the metric code in `../src`,
+so run it from the main project's environment (its `requirements.txt`, not only
+`requirements_baseline.txt`).
+
+```bash
+python evaluate_fayolle.py
+```
+
+Scores each `out/obj/Fayolle_{shape}.obj` against `../datasets/shapes/{shape}.obj` and
+saves `out/metrics.csv` (shape, chamfer, iou, watertight). Missing meshes are skipped.
+Lower Chamfer and higher IoU are better.
+
 ## gp.py vs run_gp.py
 
 `gp/gp.py` is Fayolle's, unmodified. When a `.fit` file contains cone primitives, his
@@ -91,8 +106,9 @@ array into a boolean-masked slice (`res[idx] = -np.sqrt(sqrs)`). Shapes without 
 (rod, pot) are unaffected.
 
 `run_gp.py` is a wrapper, run in place of `gp.py` for shapes whose `.fit` has cones
-(dog, hand, sofa). It replaces those two cone methods at runtime with a corrected
-version (`res[idx] = -slen[idx]`, the same formula applied to the selected points only)
-and then calls his `gp.main` with the same arguments, so the rest of the algorithm is
-his code. `extract_fayolle_meshes.py` imports it so reconstruction uses the same cone
-math. To check whether a shape needs it: `grep -l "^cone" out/ransac_segps/*.fit`.
+(dog, hand, sofa). It replaces those two cone methods at runtime with corrected
+versions that assign only the selected points (`res[idx] = slen[idx]` in `distance`,
+`res[idx] = -slen[idx]` in `signed_distance`) and then calls his `gp.main` with the
+same arguments, so the rest of the algorithm is his code. `extract_fayolle_meshes.py`
+imports it so reconstruction uses the same cone math. To check whether a shape needs
+it: `grep -l "^cone" out/ransac_segps/*.fit`.
