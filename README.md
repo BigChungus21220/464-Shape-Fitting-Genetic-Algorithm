@@ -35,6 +35,10 @@ Run `python src/main.py --help` for the full list. Common flags:
 
 ## TODO
  - remove extra biases against node count in loss functions
+   - currently the model seems to be cutting down node counts too quickly
+   - the smoothing bias and mutation strategy may be placing an extra bias on the node count
+   - use the mean per individual for smoothing loss
+   - divide the probability of node selection by number of sibling nodes in mutate
  - targeted mutation
    - find areas with high error and place new nodes there
  - play with edge bias more to try to further increase fidelity
