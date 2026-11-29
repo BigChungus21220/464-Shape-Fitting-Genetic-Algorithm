@@ -25,7 +25,7 @@ train:
   n_iter: 500
   pop_size: 300
   mut_p: 0.01
-  convert_p: 0.005
+  convert_p: 0.02
   mut_std: 0.05
   mut_max_angle: 0.01
   keep_best: 2

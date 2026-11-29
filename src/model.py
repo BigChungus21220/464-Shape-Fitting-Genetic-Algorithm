@@ -447,11 +447,14 @@ class Population:
                     active_mask[boffsets] = False
                     active_k = torch.where(active_mask, node_k, 0.0)
 
-                    indiv_smooth = torch.zeros(B, device=self.device, dtype=self.dtype).index_add(
-                        0, batch_indiv, active_k.abs()
+                    num_ops = (bcounts - 1).clamp_min(1).to(self.dtype)  # (B,)
+                    indiv_smooth = (
+                        torch.zeros(B, device=self.device, dtype=self.dtype)
+                        .index_add(0, batch_indiv, active_k.abs())
+                        / num_ops
                     )
-                    
-                    batch_loss += cfg.loss.smoothing_weight*indiv_smooth
+
+                    batch_loss = batch_loss + cfg.loss.smoothing_weight * indiv_smooth
 
                 # node count regularization
                 batch_loss *= 1 + 0.1*bcounts
@@ -709,9 +712,12 @@ class Population:
             keep (Tensor): Individuals which may not be mutated
         """
         # Since mutation occurs per node, there is an implicit bias towards shorter solutions
+        # a correction is needed to address this
         
-        mask = torch.rand(self.func_ids.shape, device=self.device) < cfg.train.mut_p
-        convert_mask = torch.rand(self.func_ids.shape, device=self.device) < cfg.train.convert_p
+        lengths = self.node_counts[self.node_to_indiv].to(self.dtype)
+        
+        mask = torch.rand(self.func_ids.shape, device=self.device) < cfg.train.mut_p/lengths
+        convert_mask = torch.rand(self.func_ids.shape, device=self.device) < cfg.train.convert_p/lengths
         if keep.numel() > 0:
             keep_nodes = torch.cat(self.population[:keep.numel()])
             mask[keep_nodes] = False
