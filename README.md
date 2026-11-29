@@ -34,9 +34,10 @@ Run `python src/main.py --help` for the full list. Common flags:
 | `--seed` | random | Random seed, for reproducible runs |
 
 ## TODO
- - do shape conversion mutations
-   - have an LLM implement functions from conversions.txt, mapping an SDFNode to an SDFNode of another function type
-   - implement into the mutation function
+ - remove extra biases against node count in loss functions
+ - targeted mutation
+   - find areas with high error and place new nodes there
+ - play with edge bias more to try to further increase fidelity
 
 ## Current strategy
 

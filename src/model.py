@@ -1,19 +1,17 @@
 # crossover / mutation operators, gene definitions
 
+import random
 from dataclasses import dataclass
 from collections.abc import Callable
-from typing import cast, Any
+from typing import cast, Any, Self
 import torch
 import inspect
 import torch.nn.functional as F
 import isoext as ix
 
 from config import cfg
-from sdf import sdUnion, sdBox, sdRingSegment, sdSegment, sdCappedCylinder, sdCappedCone, sdPoint
+from sdf import sdUnion, sdBox, sdRingSegment, sdSegment, sdCappedCylinder, sdCappedCone, sdPoint, SdfType
 from utils import quat_random, quat_multiply, quat_apply, unique_indices, charbonnier_loss
-
-
-SdfType = Callable[..., torch.Tensor]
 
 # functions taking a (B, V, 3) tensor of sample points, and n_params (B, 1, 1) tensors of input params returning a (B, V) tensor
 # function, n_params pairs
@@ -59,6 +57,15 @@ class SDFNode(ix.sdf.SDFProtocol):
             self.sign.to(device=device, dtype=dtype),
             self.params.to(device=device, dtype=dtype)
         )
+        
+    def remap(self, target_func: SdfType) -> Self:
+        """Converts `self.func` to `target_func` using the best-fit geometric mapping."""
+        from sdf_mappings import SHAPE_MAPPERS
+        
+        if self.func is target_func:
+            return self
+        
+        return SHAPE_MAPPERS[(self.func, target_func)](self) # type: ignore
 
     def serialize(self):
         func_name = self.func.__name__
@@ -216,7 +223,7 @@ class Population:
             keep = species_reps[:cfg.train.keep_best]
             self.crossover(fitness, keep)
             # kept individuals are placed at population[:|keep|]
-            self.mutate(cfg.train.mut_p, cfg.train.mut_std, cfg.train.mut_max_angle, keep=torch.arange(keep.numel()))
+            self.mutate(keep=torch.arange(keep.numel()))
     
     
     def update_species(self, fitness_order: torch.Tensor, colors: torch.Tensor):
@@ -456,6 +463,34 @@ class Population:
         return losses
 
 
+    def get_node(self, idx: int | torch.Tensor):
+        node_slice = slice(idx, idx+1)
+        func, n_params = SDF_FUNCS[self.func_ids[idx]]
+        return SDFNode(
+            func, 
+            self.ids[node_slice], 
+            self.rotations[node_slice], 
+            self.translations[node_slice], 
+            self.inflates[node_slice], 
+            self.smoothings[node_slice], 
+            self.signs[node_slice],
+            self.params[node_slice, :n_params]
+        )
+        
+    
+    def set_node(self, idx: int | torch.Tensor, node: SDFNode):
+        node_slice = slice(idx, idx+1)
+        func_id, n_params = [(i, n_params) for i, (func, n_params) in enumerate(SDF_FUNCS) if func == node.func][0]
+        self.func_ids[idx] = func_id
+        self.ids[node_slice] = node.id
+        self.rotations[node_slice] = node.rotation
+        self.translations[node_slice] = node.translation
+        self.inflates[node_slice] = node.inflate
+        self.smoothings[node_slice] = node.smoothing
+        self.signs[node_slice] = node.sign
+        self.params[node_slice, :n_params] = node.params
+
+
     def grad_desc(
         self,
         verts: torch.Tensor,
@@ -664,7 +699,7 @@ class Population:
         self.params = self.params[gather_idx]
     
     
-    def mutate(self, p_mut: float, std: float, max_angle: float, keep: torch.Tensor):
+    def mutate(self, keep: torch.Tensor):
         """
         Mutates all nodes with probability p_mut
         Args:
@@ -675,10 +710,12 @@ class Population:
         """
         # Since mutation occurs per node, there is an implicit bias towards shorter solutions
         
-        mask = torch.rand(self.func_ids.shape, device=self.device) < p_mut
+        mask = torch.rand(self.func_ids.shape, device=self.device) < cfg.train.mut_p
+        convert_mask = torch.rand(self.func_ids.shape, device=self.device) < cfg.train.convert_p
         if keep.numel() > 0:
             keep_nodes = torch.cat(self.population[:keep.numel()])
             mask[keep_nodes] = False
+            convert_mask[keep_nodes] = False
         
         idx = mask.nonzero(as_tuple=True)[0]
         K = idx.numel()
@@ -690,13 +727,18 @@ class Population:
         
         self.ids[idx] = torch.rand((K,), device=self.device, dtype=self.dtype)
         
-        r_offsets = quat_random(K, max_angle, device=self.device, dtype=self.dtype)
+        r_offsets = quat_random(K, cfg.train.mut_max_angle, device=self.device, dtype=self.dtype)
         self.rotations[idx] = F.normalize(quat_multiply(self.rotations[idx], r_offsets), p=2, dim=-1)
         
-        self.translations[idx] += torch.normal(0.0, std, (K, 1, 3), device=self.device, dtype=self.dtype)
-        self.inflates[idx] += torch.normal(0.0, std, (K, 1), device=self.device, dtype=self.dtype)
-        self.smoothings[idx] += torch.normal(0.0, std,(K, 1), device=self.device, dtype=self.dtype)
-        self.params[idx] += torch.normal(0.0, std, (K, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
+        self.translations[idx] += torch.normal(0.0, cfg.train.mut_std, (K, 1, 3), device=self.device, dtype=self.dtype)
+        self.inflates[idx] += torch.normal(0.0, cfg.train.mut_std, (K, 1), device=self.device, dtype=self.dtype)
+        self.smoothings[idx] += torch.normal(0.0, cfg.train.mut_std,(K, 1), device=self.device, dtype=self.dtype)
+        self.params[idx] += torch.normal(0.0, cfg.train.mut_std, (K, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
+        
+        convert_idx = convert_mask.nonzero(as_tuple=True)[0]
+        for node_idx in convert_idx:
+            updated = self.get_node(node_idx).remap(random.choice(SDF_FUNCS)[0])
+            self.set_node(node_idx, updated)
     
     
     def gen_batches(self, k: int, deduplicate: bool = False) -> list[torch.Tensor]:

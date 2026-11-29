@@ -87,3 +87,27 @@ def quat_random(batch_size: int, max_angle: float, device: torch.device | str, d
     q = cat(axis*torch.sin(half_theta), torch.cos(half_theta))
 
     return q.unsqueeze(1)
+
+def quat_from_axis_angle(axis: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
+    """axis: (..., 3) unit vector, angle: (..., 1) radians -> (..., 4) (x,y,z,w)."""
+    half = 0.5*angle
+    return torch.cat([axis*torch.sin(half), torch.cos(half)], dim=-1)
+
+def quat_between_vectors(v_from: torch.Tensor, v_to: torch.Tensor) -> torch.Tensor:
+    """Shortest rotation q such that quat_apply(q, v_from) == v_to. Inputs: (..., 3) unit vectors."""
+    dot_p = (v_from * v_to).sum(dim=-1, keepdim=True)
+    cross_p = torch.cross(v_from, v_to, dim=-1)
+    w = 1.0 + dot_p
+    q = torch.cat([w, cross_p], dim=-1)
+    # Handle anti-parallel case (dot_p ~= -1)
+    anti = (dot_p < -0.999999).squeeze(-1)
+    if anti.any():
+        ortho = torch.zeros_like(v_from)
+        use_x = (v_from[..., 0].abs() < 0.9)
+        ortho[..., 0] = use_x.to(v_from.dtype)
+        ortho[..., 1] = (~use_x).to(v_from.dtype)
+        axis = torch.cross(v_from, ortho, dim=-1)
+        axis = axis / axis.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+        q_anti = torch.cat([torch.zeros_like(w), axis], dim=-1)
+        q = torch.where(anti.unsqueeze(-1), q_anti, q)
+    return q / q.norm(dim=-1, keepdim=True).clamp_min(1e-8)

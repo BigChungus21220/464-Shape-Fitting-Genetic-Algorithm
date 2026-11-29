@@ -5,6 +5,8 @@ import torch
 
 from utils import norm, norm2, dot, cat
 
+SdfType = Callable[..., torch.Tensor]
+
 def estimateNormal(sdf: Callable[[torch.Tensor], torch.Tensor], p: torch.Tensor, eps: float = 1e-5):
     """Estimates the normal of a scalar field
 
