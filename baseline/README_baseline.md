@@ -20,11 +20,11 @@ mkdir -p out/csg_trees out/logs out/obj
 
 - `gp/gp.py` is Fayolle's, unmodified. It reads a `.fit` and an `.xyzn` and writes
   `{shape}_expression.txt` and `{shape}_primitives.txt`, which together define the CSG tree.
-- Shapes whose `.fit` contains cones (dog, hand, sofa) crash in his unmodified code
-  because of an indexing bug in `ConePrimitive`. `run_gp.py` applies a runtime fix and
-  then calls his `gp.main`, so use it for those shapes. Rod and pot have no cones.
+- Shapes whose `.fit` contains cones (typically dog, hand, pot, sofa) crash in his unmodified
+  code because of an indexing bug in `ConePrimitive`. `run_gp.py` applies a runtime fix and
+  then calls his `gp.main` (and is a no-op if a `.fit` has no cones), so use it for all shapes.
 - `extract_fayolle_meshes.py` then turns the expression, primitives and `.fit` files
-  into meshes in `out/obj/`.
+  into meshes in `out/obj/`, clipped to the input point cloud's bounding box with a `0.005` margin.
 
 ## Steps
 Commands are for a bash shell (Linux). PowerShell users need to adapt them.
@@ -40,6 +40,7 @@ cd ../..
 ```
 
 ### 2. Convert meshes to points, then segment
+`obj_to_xyzn.py` also automatically strips duplicate faces and fixes normals before sampling.
 ```bash
 python obj_to_xyzn.py
 
@@ -49,20 +50,10 @@ done
 ```
 
 ### 3. Genetic programming
-Rod and pot (no cones) use his `gp.py`:
+Some shapes may need cones, so use `run_gp.py` just in case:
 
 ```bash
-for s in rod pot; do
-  nohup python -u gp/gp.py out/ransac_segps/$s-segmented.fit data/$s.xyzn \
-    out/csg_trees/${s}_expression.txt out/csg_trees/${s}_primitives.txt \
-    150 3000 0.3 0.3 > out/logs/$s.log 2>&1 &
-done
-```
-
-Dog, hand and sofa (cones) use `run_gp.py`:
-
-```bash
-for s in dog hand sofa; do
+for s in rod pot dog hand sofa; do
   nohup python -u run_gp.py out/ransac_segps/$s-segmented.fit data/$s.xyzn \
     out/csg_trees/${s}_expression.txt out/csg_trees/${s}_primitives.txt \
     150 3000 0.3 0.3 > out/logs/$s.log 2>&1 &
@@ -103,12 +94,12 @@ Lower Chamfer and higher IoU are better.
 `gp/gp.py` is Fayolle's, unmodified. When a `.fit` file contains cone primitives, his
 `ConePrimitive.distance` and `signed_distance` crash because they assign a full-size
 array into a boolean-masked slice (`res[idx] = -np.sqrt(sqrs)`). Shapes without cones
-(rod, pot) are unaffected.
+(such as `rod`) are unaffected, though RANSAC may detect cones on `pot` depending on the
+sampled point cloud.
 
-`run_gp.py` is a wrapper, run in place of `gp.py` for shapes whose `.fit` has cones
-(dog, hand, sofa). It replaces those two cone methods at runtime with corrected
-versions that assign only the selected points (`res[idx] = slen[idx]` in `distance`,
-`res[idx] = -slen[idx]` in `signed_distance`) and then calls his `gp.main` with the
-same arguments, so the rest of the algorithm is his code. `extract_fayolle_meshes.py`
-imports it so reconstruction uses the same cone math. To check whether a shape needs
-it: `grep -l "^cone" out/ransac_segps/*.fit`.
+`run_gp.py` is a wrapper run in place of `gp.py`. It replaces those two cone methods at
+runtime with corrected versions that assign only the selected points (`res[idx] = slen[idx]`
+in `distance`, `res[idx] = -slen[idx]` in `signed_distance`) and then calls his `gp.main`
+with the same arguments, so the rest of the algorithm is his code. When a `.fit` file has
+no cones, the patch is a no-op, so `run_gp.py` is safe to use for all shapes.
+`extract_fayolle_meshes.py` imports it so reconstruction uses the same cone math.
