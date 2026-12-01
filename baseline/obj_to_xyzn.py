@@ -45,6 +45,11 @@ else:
         mesh.merge_vertices()
         mesh.update_faces(mesh.nondegenerate_faces())
         mesh.remove_unreferenced_vertices()
+        _, keep = np.unique(np.sort(mesh.faces, axis=1), axis=0, return_index=True)
+        if len(keep) < len(mesh.faces):
+            mesh = trimesh.Trimesh(mesh.vertices, mesh.faces[np.sort(keep)], process=True)
+            trimesh.repair.fix_normals(mesh, multibody=True)
+            print(f"{name}: removed duplicate faces")
         # 25000 sample points best for RANSAC and CPU runtime
         points, normals = smooth_sample(mesh, 25000)
         # place each sample point's normal direction beside the points' coordinates

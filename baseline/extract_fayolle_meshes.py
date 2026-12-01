@@ -77,12 +77,14 @@ def reconstruct_shape(shape, grid_res=128, pad_ratio=0.10):
 
     sdf = eval_csg_node(tree, prim_map, (X, Y, Z))
 
-    # Clip to bounding box (Fayolle's convention: positive inside box)
-    # caps infinite primitives at grid walls
+    # Clip to the input point cloud's bounding box (paper, Section 6.5),
+    # with a small margin so surfaces on the box faces aren't cut off
+    margin = 0.005
+    cmin, cmax = bmin - margin, bmax + margin
     bbox_sdf = np.minimum.reduce([
-        X - gmin[0], gmax[0] - X,
-        Y - gmin[1], gmax[1] - Y,
-        Z - gmin[2], gmax[2] - Z,
+        X - cmin[0], cmax[0] - X,
+        Y - cmin[1], cmax[1] - Y,
+        Z - cmin[2], cmax[2] - Z,
     ])
     sdf = np.minimum(sdf, bbox_sdf)
 
