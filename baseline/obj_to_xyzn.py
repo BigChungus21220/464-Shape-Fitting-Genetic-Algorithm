@@ -42,6 +42,7 @@ else:
     for obj_path in obj_files:
         name = os.path.splitext(os.path.basename(obj_path))[0]
         mesh = trimesh.load(obj_path, force="mesh")
+        assert isinstance(mesh, trimesh.Trimesh)
         mesh.merge_vertices()
         mesh.update_faces(mesh.nondegenerate_faces())
         mesh.remove_unreferenced_vertices()
