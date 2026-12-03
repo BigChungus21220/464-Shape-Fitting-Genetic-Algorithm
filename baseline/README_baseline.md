@@ -69,7 +69,7 @@ for s in rod pot dog hand sofa; do
 done
 ```
 
-### 4. Reconstruct meshes
+### 4. Reconstruct meshes (for visualization)
 ```bash
 python extract_fayolle_meshes.py
 ```
@@ -79,15 +79,22 @@ Writes `out/obj/Fayolle_{shape}.obj`. Shapes that haven't finished are skipped.
 ### 5. Evaluate (Chamfer and IoU)
 `evaluate_fayolle.py` was written for this project. It reuses the metric code in `../src`,
 so run it from the main project's environment (its `requirements.txt`, not only
-`requirements_baseline.txt`).
+`requirements_baseline.txt`) on a machine with a GPU. By default it wraps the CSG tree as an
+SDF and scores it with the same `ShapeMetrics` code as the GA (IoU from `sdf < 0`, Chamfer
+from a resolution-64 reconstruction of the SDF). The metric uses random samples (5,000
+surface points, 50,000 volume points); this script fixes the seed (`SEED = 0`) so results are
+reproducible, but the GA's own logged metrics are not seeded the same way, so its samples
+differ slightly. Differences from sampling are small (about 0.005 in Chamfer and 0.003 in
+IoU).
 
 ```bash
 python evaluate_fayolle.py
 ```
 
-Scores each `out/obj/Fayolle_{shape}.obj` against `../datasets/shapes/{shape}.obj` and
-saves `out/metrics.csv` (shape, chamfer, iou, watertight). Missing meshes are skipped.
-Lower Chamfer and higher IoU are better.
+Scores each shape's CSG tree (`out/ransac_segps/{run}-segmented.fit` and
+`out/csg_trees/{run}_expression.txt` / `_primitives.txt`) against
+`../datasets/shapes/{shape}.obj` and saves `out/metrics_sdf.csv` (shape, chamfer, iou).
+Runs without an expression file are skipped. Lower Chamfer and higher IoU are better.
 
 ## gp.py vs run_gp.py
 
