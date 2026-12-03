@@ -221,9 +221,17 @@ class Population:
                 fitness /= species_counts[species_labels].to(self.dtype)
             
             keep = species_reps[:cfg.train.keep_best]
-            self.crossover(fitness, keep)
+            targeted = cfg.train.get("targeted")
+            if targeted:
+                # per-vertex error of the current (post-refine) population, before crossover reorders it
+                residual = torch.empty((P, verts.shape[1]), device=self.device, dtype=self.dtype)
+                self.evaluate(verts, self.gen_batches(cfg.setup.max_nodes_per_batch), normals, residual=residual)
+            parents = self.crossover(fitness, keep)
             # kept individuals are placed at population[:|keep|]
             self.mutate(keep=torch.arange(keep.numel()))
+            if targeted:
+                # each child inherits the error map of its first parent
+                self.targeted_mutate(verts, normals, residual[parents], skip=keep.numel())
     
     
     def update_species(self, fitness_order: torch.Tensor, colors: torch.Tensor):
@@ -336,10 +344,12 @@ class Population:
         target_normals: torch.Tensor | None = None,
         backward: bool = False,
         deduplicate: bool = False,
+        residual: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """
         Returns the loss of each individual on input verts
         (1, V, 3) -> (P,)
+        If `residual` (P, V) is given, it is filled with each individual's signed sdf at each vert.
         """
         use_normal = cfg.loss.normal_weight > 0.0
         if use_normal and deduplicate:
@@ -414,6 +424,9 @@ class Population:
                 # loss calculations #
                 #####################
                 
+                if residual is not None:
+                    residual[indiv_idx] = indiv_sdfs.detach()
+
                 # sdf loss
                 batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, cfg.loss.charbonnier_eps), dim=1)
                 
@@ -598,9 +611,10 @@ class Population:
         return stats
         
         
-    def crossover(self, weights: torch.Tensor, keep: torch.Tensor) -> None:
+    def crossover(self, weights: torch.Tensor, keep: torch.Tensor) -> torch.Tensor:
         """
         Applies crossover and preserves specified individuals at the start of the population.
+        Returns the (first) parent index of each new individual (P,).
         Args:
             weights (torch.Tensor): Per-individual selection weights (P,)
             keep (torch.Tensor): Indices of individuals to preserve at slots 0..K-1 (K,)
@@ -638,6 +652,7 @@ class Population:
         num_children = P - K
 
         if num_children == 0:
+            parents = keep
             self.colors = self.colors[keep]
             gather_idx = elite_nodes
             new_node_to_indiv = elite_children
@@ -645,6 +660,7 @@ class Population:
             # 2. Sample parent pairs for the remaining P - K slots (child indices K .. P - 1)
             a = torch.multinomial(weights, num_samples=num_children, replacement=True)
             b = torch.multinomial(weights, num_samples=num_children, replacement=True)
+            parents = torch.cat([keep, a])
             self.colors = torch.cat(
                 [
                     self.colors[keep],
@@ -700,6 +716,7 @@ class Population:
         self.smoothings = self.smoothings[gather_idx]
         self.signs = self.signs[gather_idx]
         self.params = self.params[gather_idx]
+        return parents
     
     
     def mutate(self, keep: torch.Tensor):
@@ -747,6 +764,61 @@ class Population:
             self.set_node(node_idx, updated)
     
     
+    def targeted_mutate(self, verts: torch.Tensor, normals: torch.Tensor | None, residual: torch.Tensor, skip: int):
+        """
+        Appends a sphere node at a high error vertex to a random subset of individuals.
+        Positive residual (target point outside the shape) -> additive sphere just inside the surface,
+        negative residual (target point buried in the shape) -> subtractive sphere just outside it.
+        Args:
+            verts (Tensor): (1, V, 3) target points
+            normals (Tensor | None): (1, V, 3) target normals
+            residual (Tensor): (P, V) signed sdf of each individual at each target point
+            skip (int): individuals population[:skip] are not mutated
+        """
+        tc = cfg.train.targeted
+        P = len(self.population)
+        selected = torch.rand(P, device=self.device) < tc.p
+        selected[:skip] = False
+        idx = selected.nonzero(as_tuple=True)[0]  # T -> P
+        T = idx.numel()
+        if T == 0:
+            return
+
+        # pick one vertex per individual, weighted by error
+        score = residual[idx].abs().nan_to_num(0.0, posinf=0.0).pow(tc.alpha) + 1e-12  # (T, V)
+        v_idx = torch.multinomial(score, 1).squeeze(1)  # (T,)
+        r = residual[idx, v_idx]  # (T,)
+        v = verts[0, v_idx]  # (T, 3)
+        n = normals[0, v_idx] if normals is not None else torch.zeros_like(v)
+
+        sign = torch.where(r > 0, 1.0, -1.0).to(self.dtype)  # (T,)
+        radius = r.abs().clamp(tc.min_size, tc.max_size)  # (T,)
+        center = v - (sign*radius)[:, None]*n  # sphere touches the target surface at v
+
+        new = {
+            "func_ids": torch.full((T,), SDF_FUNCS.index((sdPoint, 0)), device=self.device, dtype=self.func_ids.dtype),
+            "ids": torch.rand((T,), device=self.device, dtype=self.dtype),
+            "rotations": torch.tensor([0.0, 0.0, 0.0, 1.0], device=self.device, dtype=self.dtype).expand(T, 1, 4),
+            "translations": center[:, None, :],
+            "inflates": radius[:, None],
+            "smoothings": torch.full((T, 1), tc.smoothing, device=self.device, dtype=self.dtype),
+            "signs": sign[:, None],
+            "params": torch.zeros((T, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype),
+        }
+
+        # append new nodes at the end of their individual (stable sort keeps existing order)
+        owner = torch.cat([self.node_to_indiv, idx])
+        order = torch.argsort(owner, stable=True)
+        for name, val in new.items():
+            setattr(self, name, torch.cat([getattr(self, name), val])[order])
+        self.node_to_indiv = owner[order]
+        self.node_counts = torch.bincount(self.node_to_indiv, minlength=P)
+        self.population = list(torch.split(
+            torch.arange(self.node_to_indiv.numel(), device=self.device), self.node_counts.tolist()
+        ))
+        self.colors[idx] += F.normalize(torch.normal(0.0, COLOR_MUT, (T, COLOR_DIM), device=self.device, dtype=self.dtype), p=2, dim=-1)
+
+
     def gen_batches(self, k: int, deduplicate: bool = False) -> list[torch.Tensor]:
         """
         Greedily packs individuals into batches of at most `k` unique (or total, if

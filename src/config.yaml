@@ -31,6 +31,12 @@ train:
   keep_best: 2
   species_thresh: 0.7 # color similarity threshold for two individuals to be considered the same species
   fitness_sharing: true # whether to divide fitness by species population to preserve diversity
+  targeted: # struct or null; append a sphere node at a high error point
+    p: 0.1 # probability each (non elite) individual gets a targeted node per generation
+    alpha: 2.0 # vertex sampling weight = |sdf|^alpha
+    min_size: 0.01 # sphere radius = clamp(|sdf|, min_size, max_size)
+    max_size: 0.1
+    smoothing: 0.01
   refine: # struct or null
     refine_every: 1
     refine_steps: 5
