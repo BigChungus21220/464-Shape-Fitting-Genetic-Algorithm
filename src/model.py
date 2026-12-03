@@ -221,17 +221,11 @@ class Population:
                 fitness /= species_counts[species_labels].to(self.dtype)
             
             keep = species_reps[:cfg.train.keep_best]
-            targeted = cfg.train.get("targeted")
-            if targeted:
-                # per-vertex error of the current (post-refine) population, before crossover reorders it
-                residual = torch.empty((P, verts.shape[1]), device=self.device, dtype=self.dtype)
-                self.evaluate(verts, self.gen_batches(cfg.setup.max_nodes_per_batch), normals, residual=residual)
-            parents = self.crossover(fitness, keep)
+            self.crossover(fitness, keep)
             # kept individuals are placed at population[:|keep|]
             self.mutate(keep=torch.arange(keep.numel()))
-            if targeted:
-                # each child inherits the error map of its first parent
-                self.targeted_mutate(verts, normals, residual[parents], skip=keep.numel())
+            if cfg.train.get("targeted"):
+                self.targeted_mutate(verts, normals, skip=keep.numel())
     
     
     def update_species(self, fitness_order: torch.Tensor, colors: torch.Tensor):
@@ -611,10 +605,9 @@ class Population:
         return stats
         
         
-    def crossover(self, weights: torch.Tensor, keep: torch.Tensor) -> torch.Tensor:
+    def crossover(self, weights: torch.Tensor, keep: torch.Tensor) -> None:
         """
         Applies crossover and preserves specified individuals at the start of the population.
-        Returns the (first) parent index of each new individual (P,).
         Args:
             weights (torch.Tensor): Per-individual selection weights (P,)
             keep (torch.Tensor): Indices of individuals to preserve at slots 0..K-1 (K,)
@@ -652,7 +645,6 @@ class Population:
         num_children = P - K
 
         if num_children == 0:
-            parents = keep
             self.colors = self.colors[keep]
             gather_idx = elite_nodes
             new_node_to_indiv = elite_children
@@ -660,7 +652,6 @@ class Population:
             # 2. Sample parent pairs for the remaining P - K slots (child indices K .. P - 1)
             a = torch.multinomial(weights, num_samples=num_children, replacement=True)
             b = torch.multinomial(weights, num_samples=num_children, replacement=True)
-            parents = torch.cat([keep, a])
             self.colors = torch.cat(
                 [
                     self.colors[keep],
@@ -716,7 +707,6 @@ class Population:
         self.smoothings = self.smoothings[gather_idx]
         self.signs = self.signs[gather_idx]
         self.params = self.params[gather_idx]
-        return parents
     
     
     def mutate(self, keep: torch.Tensor):
@@ -764,15 +754,15 @@ class Population:
             self.set_node(node_idx, updated)
     
     
-    def targeted_mutate(self, verts: torch.Tensor, normals: torch.Tensor | None, residual: torch.Tensor, skip: int):
+    def targeted_mutate(self, verts: torch.Tensor, normals: torch.Tensor | None, skip: int):
         """
         Appends a sphere node at a high error vertex to a random subset of individuals.
         Positive residual (target point outside the shape) -> additive sphere just inside the surface,
         negative residual (target point buried in the shape) -> subtractive sphere just outside it.
+        Call after crossover and mutation so the error map is that of the individual being modified.
         Args:
             verts (Tensor): (1, V, 3) target points
             normals (Tensor | None): (1, V, 3) target normals
-            residual (Tensor): (P, V) signed sdf of each individual at each target point
             skip (int): individuals population[:skip] are not mutated
         """
         tc = cfg.train.targeted
@@ -780,14 +770,35 @@ class Population:
         selected = torch.rand(P, device=self.device) < tc.p
         selected[:skip] = False
         idx = selected.nonzero(as_tuple=True)[0]  # T -> P
+
+        # signed sdf of each selected individual at each target point (rows outside idx stay unused)
+        residual = torch.empty((P, verts.shape[1]), device=self.device, dtype=self.dtype)
+        batches, batch, batch_nodes = [], [], 0
+        for i in idx.tolist():
+            n_nodes = len(self.population[i])
+            if batch and batch_nodes + n_nodes > cfg.setup.max_nodes_per_batch:
+                batches.append(torch.tensor(batch, device=self.device, dtype=torch.int64))
+                batch, batch_nodes = [], 0
+            batch.append(i)
+            batch_nodes += n_nodes
+        if batch:
+            batches.append(torch.tensor(batch, device=self.device, dtype=torch.int64))
+        self.evaluate(verts, batches, normals, residual=residual)
+        residual = residual[idx]  # (T, V)
+
+        # individuals whose sdf is non-finite somewhere are skipped (no meaningful error map)
+        finite = residual.isfinite().all(dim=1)
+        idx, residual = idx[finite], residual[finite]
         T = idx.numel()
         if T == 0:
             return
 
-        # pick one vertex per individual, weighted by error
-        score = residual[idx].abs().nan_to_num(0.0, posinf=0.0).pow(tc.alpha) + 1e-12  # (T, V)
+        # pick one vertex per individual, weighted by error; normalise per row before the
+        # power so large (but finite) residuals cannot overflow to inf
+        err = residual.abs()
+        score = (err/err.amax(dim=1, keepdim=True).clamp_min(1e-30)).pow(tc.alpha) + 1e-12  # (T, V)
         v_idx = torch.multinomial(score, 1).squeeze(1)  # (T,)
-        r = residual[idx, v_idx]  # (T,)
+        r = residual[torch.arange(T, device=self.device), v_idx]  # (T,)
         v = verts[0, v_idx]  # (T, 3)
         n = normals[0, v_idx] if normals is not None else torch.zeros_like(v)
 
