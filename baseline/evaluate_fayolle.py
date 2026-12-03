@@ -26,6 +26,11 @@ import trimesh
 
 from mesh_utils import resample_mesh
 from metrics import ShapeMetrics, chamfer_distance, winding_number
+from typing import Any, Callable, cast
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from model import SDF
 
 SHAPES = ["dog", "hand", "pot", "rod", "sofa"]
 PADDING = 0.05  # must match preproc.padding in config.yaml
@@ -35,7 +40,7 @@ CLIP_MARGIN = 0.005  # same box margin as extract_fayolle_meshes.py
 
 def load_target_metrics(shape: str, device: torch.device):
     torch.manual_seed(SEED)
-    target = trimesh.load(HERE.parent / "datasets" / "shapes" / f"{shape}.obj", force="mesh")
+    target = cast(trimesh.Trimesh, trimesh.load(HERE.parent / "datasets" / "shapes" / f"{shape}.obj", force="mesh"))
     lo, hi = target.bounds
     pad = (hi - lo) * PADDING
     metrics = ShapeMetrics(target, (lo - pad).tolist(), (hi + pad).tolist(), device=device)
@@ -47,7 +52,7 @@ def score(shape: str, pred_path: Path, device: torch.device) -> dict:
     target, metrics = load_target_metrics(shape, device)
     lo, hi = target.bounds
 
-    pred = trimesh.load(pred_path, force="mesh")
+    pred = cast(trimesh.Trimesh, trimesh.load(pred_path, force="mesh"))
     if len(pred.faces) == 0:
         return {"shape": shape, "chamfer": float("inf"), "iou": 0.0, "watertight": False}
 
@@ -83,7 +88,8 @@ class _NumpySDF(torch.autograd.Function):
         return torch.from_numpy(fn(x)).to(device=p.device, dtype=p.dtype).reshape(p.shape[:-1])
 
     @staticmethod
-    def backward(ctx, grad_out):
+    def backward(ctx: Any, *grad_outputs: torch.Tensor) -> tuple[torch.Tensor, None]:
+        (grad_out,) = grad_outputs
         (p,) = ctx.saved_tensors
         x = p.detach().reshape(-1, 3).cpu().numpy().astype(np.float64)
         h = 1e-4
@@ -92,8 +98,8 @@ class _NumpySDF(torch.autograd.Function):
             e = np.zeros(3)
             e[k] = h
             g[:, k] = (ctx.fn(x + e) - ctx.fn(x - e)) / (2 * h)
-        g = torch.from_numpy(g).to(device=p.device, dtype=p.dtype).reshape(p.shape)
-        return grad_out[..., None] * g, None
+        g_t = torch.from_numpy(g).to(device=p.device, dtype=p.dtype).reshape(p.shape)
+        return grad_out[..., None] * g_t, None
 
 
 class FayolleSDF:
@@ -123,7 +129,7 @@ class FayolleSDF:
         return self  # evaluated on the CPU; outputs are moved to the input's device/dtype
 
     def __call__(self, p: torch.Tensor) -> torch.Tensor:
-        return _NumpySDF.apply(p, self._np_sdf)
+        return cast(torch.Tensor, _NumpySDF.apply(p, self._np_sdf))
 
 
 def load_fayolle_sdf(shape: str, run: str) -> FayolleSDF:
@@ -131,7 +137,7 @@ def load_fayolle_sdf(shape: str, run: str) -> FayolleSDF:
     import collections
     from extract_fayolle_meshes import eval_csg_node, gp, tfe
 
-    primitives = gp.read_fit(f"out/ransac_segps/{run}-segmented.fit")
+    primitives = gp.read_fit(f"out/ransac_segps/{run}-segmented.fit")  # type: ignore[attr-defined]
     prim_map = {f"{p.identifier()}{i}": p for i, p in enumerate(primitives)}
 
     expr_str = tfe.read_expression_from_file(f"out/csg_trees/{run}_expression.txt")
@@ -147,7 +153,7 @@ def load_fayolle_sdf(shape: str, run: str) -> FayolleSDF:
 def score_sdf(shape: str, run: str, device: torch.device) -> dict:
     sdf = load_fayolle_sdf(shape, run)
     _, metrics = load_target_metrics(shape, device)
-    res = metrics(sdf)  # identical to how the GA is scored
+    res = metrics(cast("SDF", sdf))  # identical to how the GA is scored
     return {"shape": run, "chamfer": res["chamfer"], "iou": res["iou"]}
 
 
@@ -176,15 +182,17 @@ def main():
     rows = []
     for shape, ref in jobs:
         if use_sdf:
-            if not (HERE / "out" / "csg_trees" / f"{ref}_expression.txt").exists():
-                print(f"{ref}: expression file not found, skipped")
+            run = str(ref)
+            if not (HERE / "out" / "csg_trees" / f"{run}_expression.txt").exists():
+                print(f"{run}: expression file not found, skipped")
                 continue
-            row = score_sdf(shape, ref, device)
+            row = score_sdf(shape, run, device)
         else:
-            if not ref.exists():
-                print(f"{shape}: {ref} not found, skipped")
+            path = Path(ref)
+            if not path.exists():
+                print(f"{shape}: {path} not found, skipped")
                 continue
-            row = score(shape, ref, device)
+            row = score(shape, path, device)
         rows.append(row)
         label = row["shape"] if use_sdf else shape
         print(f"{label}\nBest -- Chamfer: {row['chamfer']:.5g}, IoU: {row['iou']:.5g}\n")
