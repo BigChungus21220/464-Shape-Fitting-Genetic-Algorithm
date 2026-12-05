@@ -77,8 +77,8 @@ def reconstruct_shape(shape, grid_res=128, pad_ratio=0.10):
 
     sdf = eval_csg_node(tree, prim_map, (X, Y, Z))
 
-    # Clip to the input point cloud's bounding box (paper, Section 6.5),
-    # with a small margin so surfaces on the box faces aren't cut off
+    # Clip to the input point cloud's axis-aligned bounding box, as in his
+    # utils/create_eval_source.py; the small margin is our addition
     margin = 0.005
     cmin, cmax = bmin - margin, bmax + margin
     bbox_sdf = np.minimum.reduce([
