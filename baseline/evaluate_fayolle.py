@@ -16,13 +16,19 @@ import csv
 import os
 import sys
 from pathlib import Path
+import collections
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "src"))
+sys.path.insert(0, str(HERE / "gp"))
+sys.path.insert(0, str(HERE / "utils"))
 
 import numpy as np
 import torch
 import trimesh
+import gp
+import run_gp  # noqa: F401  (patches the cone functions; gp.py stays unchanged)
+import tree_from_expression as tfe
 
 from mesh_utils import resample_mesh
 from metrics import ShapeMetrics, chamfer_distance, winding_number
@@ -35,7 +41,7 @@ if TYPE_CHECKING:
 SHAPES = ["dog", "hand", "pot", "rod", "sofa"]
 PADDING = 0.05  # must match preproc.padding in config.yaml
 SEED = 0
-CLIP_MARGIN = 0.005  # same box margin as extract_fayolle_meshes.py
+CLIP_MARGIN = 0.0  # no margin, as in utils/create_eval_source.py
 
 
 def load_target_metrics(shape: str, device: torch.device):
@@ -101,13 +107,37 @@ class _NumpySDF(torch.autograd.Function):
         g_t = torch.from_numpy(g).to(device=p.device, dtype=p.dtype).reshape(p.shape)
         return grad_out[..., None] * g_t, None
 
+def eval_csg_node(node, prim_map, pts):
+    """Evaluate Fayolle's CSG tree (positive inside, negative outside)."""
+    label = node.label
+    if label in prim_map:
+        return prim_map[label].signed_distance(pts)
+    elif label == "negation":
+        return -eval_csg_node(node.left, prim_map, pts)
+    elif label == "union":
+        return np.maximum(
+            eval_csg_node(node.left, prim_map, pts),
+            eval_csg_node(node.right, prim_map, pts),
+        )
+    elif label == "intersection":
+        return np.minimum(
+            eval_csg_node(node.left, prim_map, pts),
+            eval_csg_node(node.right, prim_map, pts),
+        )
+    elif label == "subtraction":
+        return np.minimum(
+            eval_csg_node(node.left, prim_map, pts),
+            -eval_csg_node(node.right, prim_map, pts),
+        )
+    else:
+        raise ValueError(f"Unknown CSG node label: {label}")
+
 
 class FayolleSDF:
     """Fayolle's CSG tree as an SDF-like callable: (..., 3) -> (...), negative inside.
 
     Fayolle's value is positive inside, so the sign is flipped. The result is clipped to
-    the input point cloud's bounding box plus CLIP_MARGIN, as in extract_fayolle_meshes.py.
-    Gradients come from central finite differences (see _NumpySDF).
+    the input point cloud's axis-aligned bounding box, as in utils/create_eval_source.py.
     """
 
     def __init__(self, tree, prim_map, cmin, cmax, eval_csg_node):
@@ -133,9 +163,7 @@ class FayolleSDF:
 
 
 def load_fayolle_sdf(shape: str, run: str) -> FayolleSDF:
-    os.chdir(HERE)  # run_gp / extract_fayolle_meshes use paths relative to baseline/
-    import collections
-    from extract_fayolle_meshes import eval_csg_node, gp, tfe
+    os.chdir(HERE)  # the paths below are relative to baseline/
 
     primitives = gp.read_fit(f"out/ransac_segps/{run}-segmented.fit")  # type: ignore[attr-defined]
     prim_map = {f"{p.identifier()}{i}": p for i, p in enumerate(primitives)}

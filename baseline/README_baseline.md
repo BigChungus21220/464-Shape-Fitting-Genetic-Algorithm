@@ -1,7 +1,7 @@
 This folder reproduces Fayolle & Pasko's method: https://github.com/fayolle/csg_recovery_py
-
 `gp/`, `segmentation/` and `utils/` are his code (`gp/gp.py` is unmodified).
-`obj_to_xyzn.py`, `run_gp.py`, `extract_fayolle_meshes.py` and `evaluate_fayolle.py` were written for this project.
+
+`obj_to_xyzn.py`, `run_gp.py`, `mesh_from_vtk.py` and `evaluate_fayolle.py` were written for this project.
 
 ## Pre-check
 - Install the Python packages: `pip install -r requirements_baseline.txt`
@@ -23,8 +23,8 @@ mkdir -p out/csg_trees out/logs out/obj
 - Shapes whose `.fit` contains cones (typically dog, hand, pot, sofa) crash in his unmodified
   code because of an indexing bug in `ConePrimitive`. `run_gp.py` applies a runtime fix and
   then calls his `gp.main` (and is a no-op if a `.fit` has no cones), so use it for all shapes.
-- `extract_fayolle_meshes.py` then turns the expression, primitives and `.fit` files
-  into meshes in `out/obj/`, clipped to the input point cloud's bounding box with a `0.005` margin.
+- `mesh_from_vtk.py` then turns the expression and `.fit` files into meshes in
+  `out/obj/` (step 4), clipped to the input point cloud's axis-aligned bounding box with no margin.
 
 ## Steps
 Commands are for a bash shell (Linux). PowerShell users need to adapt them.
@@ -71,10 +71,12 @@ done
 
 ### 4. Reconstruct meshes (for visualization)
 ```bash
-python extract_fayolle_meshes.py
+python mesh_from_vtk.py
 ```
 
-Writes `out/obj/Fayolle_{shape}.obj`. Shapes that haven't finished are skipped.
+Runs Fayolle's `utils/create_vtk_regular_grid.py` (needs `g++`), then applies Marching
+Cubes and writes `out/obj/Fayolle_{shape}.obj`. Temporary grid files are written to `/tmp`
+and removed after they are read. Shapes with missing input files are skipped.
 
 ### 5. Evaluate (Chamfer and IoU)
 `evaluate_fayolle.py` was written for this project. It reuses the metric code in `../src`,
@@ -109,4 +111,5 @@ runtime with corrected versions that assign only the selected points (`res[idx] 
 in `distance`, `res[idx] = -slen[idx]` in `signed_distance`) and then calls his `gp.main`
 with the same arguments, so the rest of the algorithm is his code. When a `.fit` file has
 no cones, the patch is a no-op, so `run_gp.py` is safe to use for all shapes.
-`extract_fayolle_meshes.py` imports it so reconstruction uses the same cone math.
+`evaluate_fayolle.py` imports it so evaluation uses the corrected cone functions. Meshing
+(`mesh_from_vtk.py`) uses the C++ primitives in `utils/` and does not need the patch.
