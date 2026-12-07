@@ -93,8 +93,13 @@ def run(shape: str, run_dir: Path):
             sdfs (list[SDF]): SDF functions of top {summary_count} species representatives
         """
         
-        # chamfer distance and IoU of the best individual against the target
-        m = metrics(sdfs[0])
+        # chamfer distance and IoU of the best individual against the target (slow, so not every generation)
+        if iter % cfg.report.metrics_every == 0 or iter == 1 or iter == cfg.train.n_iter:
+            m = metrics(sdfs[0])
+            metrics_line = f"\nBest -- Chamfer: {m['chamfer']:.5g}, IoU: {m['iou']:.5g}"
+        else:
+            m = {"chamfer": float("nan"), "iou": float("nan")}
+            metrics_line = ""
         chamfer_history[iter-1] = m["chamfer"]
         iou_history[iter-1] = m["iou"]
         with metrics_path.open("a", encoding="utf-8") as f:
@@ -102,7 +107,7 @@ def run(shape: str, run_dir: Path):
 
         loss_summary = ", ".join([f"{loss:.5g}" for loss in losses.detach().cpu().tolist()])
         node_count = sum(len(sdf.nodes) for sdf in sdfs)/len(sdfs)
-        print(f"Generation {iter}/{cfg.train.n_iter} -- Species: {species_count}, Avg Nodes: {node_count:.5g}, Simpson's Index: {simpson_index(population, species_populations):.5g}, Top {cfg.report.summary_count} species:\nLoss: {loss_summary}\nBest -- Chamfer: {m['chamfer']:.5g}, IoU: {m['iou']:.5g}\n")
+        print(f"Generation {iter}/{cfg.train.n_iter} -- Species: {species_count}, Avg Nodes: {node_count:.5g}, Simpson's Index: {simpson_index(population, species_populations):.5g}, Top {cfg.report.summary_count} species:\nLoss: {loss_summary}{metrics_line}\n")
         loss_history[iter-1,:losses.numel()] = losses.detach().cpu().numpy()
         if colors is not None:
             color_history[iter-1,:losses.numel()] = colors.detach().cpu().numpy()
@@ -143,15 +148,16 @@ def run(shape: str, run_dir: Path):
 
     
     def plot_metrics(iter: int):
-        x = np.arange(1, iter + 1)
+        done = ~np.isnan(iou_history[:iter]) # generations where metrics were computed
+        x = np.arange(1, iter + 1)[done]
         fig, (ax_cd, ax_iou) = plt.subplots(1, 2, figsize=(14, 5))
-        ax_cd.plot(x, chamfer_history[:iter])
+        ax_cd.plot(x, chamfer_history[:iter][done], marker=".")
         ax_cd.set_yscale("log")
         ax_cd.set_xlabel("Epoch")
         ax_cd.set_ylabel("Chamfer distance")
         ax_cd.set_title("Best individual: Chamfer distance")
         ax_cd.grid(True, which="both", linestyle="--", alpha=0.3)
-        ax_iou.plot(x, iou_history[:iter])
+        ax_iou.plot(x, iou_history[:iter][done], marker=".")
         ax_iou.set_ylim(0, 1)
         ax_iou.set_xlabel("Epoch")
         ax_iou.set_ylabel("IoU")
