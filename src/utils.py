@@ -98,7 +98,7 @@ def quat_between_vectors(v_from: torch.Tensor, v_to: torch.Tensor) -> torch.Tens
     dot_p = (v_from * v_to).sum(dim=-1, keepdim=True)
     cross_p = torch.cross(v_from, v_to, dim=-1)
     w = 1.0 + dot_p
-    q = torch.cat([w, cross_p], dim=-1)
+    q = torch.cat([cross_p, w], dim=-1)
     # Handle anti-parallel case (dot_p ~= -1)
     anti = (dot_p < -0.999999).squeeze(-1)
     if anti.any():
@@ -108,6 +108,6 @@ def quat_between_vectors(v_from: torch.Tensor, v_to: torch.Tensor) -> torch.Tens
         ortho[..., 1] = (~use_x).to(v_from.dtype)
         axis = torch.cross(v_from, ortho, dim=-1)
         axis = axis / axis.norm(dim=-1, keepdim=True).clamp_min(1e-8)
-        q_anti = torch.cat([torch.zeros_like(w), axis], dim=-1)
+        q_anti = torch.cat([axis, torch.zeros_like(w)], dim=-1)
         q = torch.where(anti.unsqueeze(-1), q_anti, q)
     return q / q.norm(dim=-1, keepdim=True).clamp_min(1e-8)
