@@ -88,6 +88,31 @@ def quat_random(batch_size: int, max_angle: float, device: torch.device | str, d
 
     return q.unsqueeze(1)
 
+def quat_from_matrix(m: torch.Tensor) -> torch.Tensor:
+    """
+    Converts rotation matrices to unit quaternions (x,y,z,w) such that quat_apply(q, v) == m @ v.
+    Uses the numerically stable branch for each matrix (largest of trace and diagonal).
+
+    Args:
+        m (Tensor): (..., 3, 3) proper rotation matrices (det = +1)
+    Returns:
+        (..., 4) quaternions
+    """
+    m00, m01, m02 = m[..., 0, 0], m[..., 0, 1], m[..., 0, 2]
+    m10, m11, m12 = m[..., 1, 0], m[..., 1, 1], m[..., 1, 2]
+    m20, m21, m22 = m[..., 2, 0], m[..., 2, 1], m[..., 2, 2]
+
+    # one candidate per branch, each scaled by 4*(its largest component)
+    candidates = torch.stack([
+        torch.stack([m21 - m12, m02 - m20, m10 - m01, 1 + m00 + m11 + m22], dim=-1),
+        torch.stack([1 + m00 - m11 - m22, m01 + m10, m02 + m20, m21 - m12], dim=-1),
+        torch.stack([m01 + m10, 1 - m00 + m11 - m22, m12 + m21, m02 - m20], dim=-1),
+        torch.stack([m02 + m20, m12 + m21, 1 - m00 - m11 + m22, m10 - m01], dim=-1),
+    ], dim=-2)  # (..., 4, 4)
+    branch = torch.stack([m00 + m11 + m22, m00, m11, m22], dim=-1).argmax(dim=-1)  # (...,)
+    q = torch.gather(candidates, -2, branch[..., None, None].expand(*branch.shape, 1, 4)).squeeze(-2)
+    return torch.nn.functional.normalize(q, p=2, dim=-1)
+
 def quat_from_axis_angle(axis: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
     """axis: (..., 3) unit vector, angle: (..., 1) radians -> (..., 4) (x,y,z,w)."""
     half = 0.5*angle

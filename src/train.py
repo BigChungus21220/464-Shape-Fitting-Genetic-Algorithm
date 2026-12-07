@@ -185,13 +185,14 @@ def run(shape: str, run_dir: Path):
             
         
 
-    extent = verts.abs().amax().item() # largest half-width of the target
+    extent = (0.5*(verts.amax(dim=1) - verts.amin(dim=1))).max().item() # largest half-width of the target's bounding box
     population = Population(
         std = cfg.init.std*extent,
         p_add = cfg.init.p_add,
         min_nodes = cfg.init.min_nodes,
         max_nodes = cfg.init.max_nodes,
         func_weights = cfg.init.func_weights,
+        extent = extent,
         device = device,
         dtype = dtype
     )

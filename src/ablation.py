@@ -51,8 +51,7 @@ ablations: list[tuple[str, dict[str, Any]]] = [
         "train": { "convert_p": 0.0 }
     }),
     ("no_targeted_mutation", {
-        # todo
-        # "train": { ... }
+        "train": { "targeted": None }
     }),
     ("no_keep_best", {
         "train": { "keep_best": 0 }

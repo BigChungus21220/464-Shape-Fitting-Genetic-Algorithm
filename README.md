@@ -17,8 +17,6 @@ python src/main.py <shape name or .obj file path> [-o <output folder>] [-c <conf
 ```
 
 ## TODO
- - targeted mutation
-   - find areas with high error and place new nodes there
  - play with edge bias more to try to further increase fidelity
 
 ## Current strategy
@@ -61,6 +59,10 @@ Each individual, $j$ has $C_j$ genes:
 Mutation:
  - Add a random amount to a $X_{j, t}$, $q_{j, t}$, $o_{j, t}$, $d_{j, t}$, or $k_{j, t}$
  - Convert a primitive to another type ($P_{j, t}$), drawn by `func_weights`
+
+Targeted structural mutation (`train.targeted`):
+ - Add: sample a target point proportionally to the individual's error, cluster its nearest high error neighbours with the same error sign, fit an oriented bounding box to the cluster (thin axis along the mean target normal, thickness = mean $|\text{sdf}|$), and append it as the last node, additive where material is missing and subtractive where there is too much. The new node stays a box (later conversion mutations can still change its type)
+ - Delete: remove a random node
 
 Crossover:
  - Each parent selects each of its genes with a 50% chance to pass of to the child

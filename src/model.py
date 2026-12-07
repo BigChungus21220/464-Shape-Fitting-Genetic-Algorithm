@@ -10,7 +10,7 @@ import isoext as ix
 
 from config import cfg
 from sdf import sdUnion, sdBox, sdRingSegment, sdSegment, sdCappedCylinder, sdCappedCone, sdPoint, SdfType
-from utils import quat_random, quat_multiply, quat_apply, unique_indices, charbonnier_loss
+from utils import quat_random, quat_multiply, quat_apply, quat_from_matrix, unique_indices, charbonnier_loss
 
 # functions taking a (B, V, 3) tensor of sample points, and n_params (B, 1, 1) tensors of input params returning a (B, V) tensor
 # function, n_params pairs
@@ -23,6 +23,7 @@ SDF_FUNCS: list[tuple[SdfType, int]] = [(func, len(inspect.signature(func).param
     sdPoint
 ]]
 MAX_PARAMS = max(n for _, n in SDF_FUNCS)
+BOX_ID = next(i for i, (func, _) in enumerate(SDF_FUNCS) if func is sdBox)
 COLOR_DIM = 8
 COLOR_MUT = 0.01
 GRAD_DESC_FIELDS = ("rotations", "translations", "inflates", "smoothings", "params")
@@ -225,6 +226,8 @@ class Population:
             self.crossover(fitness, keep)
             # kept individuals are placed at population[:|keep|]
             self.mutate(keep=torch.arange(keep.numel()))
+            if cfg.train.get("targeted"):
+                self.mutate_structure(verts, normals, keep_count=keep.numel())
     
     
     def update_species(self, fitness_order: torch.Tensor, colors: torch.Tensor):
@@ -299,12 +302,14 @@ class Population:
             min_nodes: int, 
             max_nodes: int, 
             func_weights: list[float], 
+            extent: float,
             device: torch.device, 
             dtype: torch.dtype
         ):
         
         self.dtype = dtype
         self.device = device
+        self.extent = extent # largest half-width of the target, sets the scale of inserted nodes
         weights = torch.tensor(func_weights, device=self.device, dtype=dtype)
         self.func_weights = weights
         
@@ -795,24 +800,213 @@ class Population:
             self.ids[convert_idx] = torch.rand((convert_idx.numel(),), device=self.device, dtype=self.dtype)
     
     
-    def gen_batches(self, k: int, deduplicate: bool = False) -> list[torch.Tensor]:
+    def residuals(self, verts: torch.Tensor, indivs: torch.Tensor) -> torch.Tensor:
+        """
+        Signed sdf of each given individual at each target point (no grad).
+        Positive means the point is outside the individual (missing material), negative inside (extra material).
+        Args:
+            verts (torch.Tensor): (1, V, 3) target points
+            indivs (torch.Tensor): (A,) population indices
+        Returns:
+            (A, V) sdf values
+        """
+        A, V = indivs.numel(), verts.shape[1]
+        out = torch.empty((A, V), device=self.device, dtype=self.dtype)
+        row_of = {i: r for r, i in enumerate(indivs.tolist())}
+        with torch.no_grad():
+            for indiv_idx in self.gen_batches(cfg.setup.max_nodes_per_batch, indivs=list(row_of)):
+                sdfs, _, _, _ = self._fold_batch(indiv_idx, verts, deduplicate=True)
+                rows = torch.tensor([row_of[i] for i in indiv_idx.tolist()], device=self.device, dtype=torch.int64)
+                out[rows] = sdfs
+        return out
+
+
+    def targeted_nodes(self, verts: torch.Tensor, normals: torch.Tensor | None, indivs: torch.Tensor, res: torch.Tensor) -> dict[str, torch.Tensor]:
+        """
+        Builds one new node per individual that covers a high error patch of the target surface.
+
+        A seed point is sampled proportionally to the individual's error, and its nearest high error
+        neighbours with the same error sign form a cluster. An oriented bounding box is fit to the cluster:
+        its thin axis is the mean target normal, its other axes come from PCA in the tangent plane, and its
+        thickness is the mean |sdf| so it spans from the target surface to the current surface. The box is
+        additive where material is missing (sdf > 0) and subtractive where there is extra (sdf < 0). The node
+        stays a box: the box -> other type mappings fit the box's overall size, which distorts thin slabs.
+
+        Args:
+            verts (torch.Tensor): (1, V, 3) target points
+            normals (torch.Tensor | None): (1, V, 3) target normals; if None the smallest PCA axis is used
+            indivs (torch.Tensor): (A,) population indices to build nodes for
+            res (torch.Tensor): (A, V) their residuals (see `residuals`); must be finite
+        Returns:
+            dict of PER_NODE_FIELDS -> (A, ...) tensors for the new nodes
+        """
+        tc = cfg.train.targeted
+        A, V = indivs.numel(), verts.shape[1]
+        pts_all = verts[0]  # (V, 3)
+        r_min, r_max = tc.r_min*self.extent, tc.r_max*self.extent
+
+        err = charbonnier_loss(res, cfg.loss.charbonnier_eps)  # (A, V)
+
+        # seed sampled proportionally to error
+        seed = torch.multinomial(err + 1e-12, 1).squeeze(1)  # (A,)
+        rows = torch.arange(A, device=self.device)
+        seed_sign = torch.where(res[rows, seed] >= 0, 1.0, -1.0).to(self.dtype)  # (A,)
+
+        # candidate cluster members: same error sign and above the error quantile (the seed always qualifies)
+        thresh = torch.quantile(err, tc.err_quantile, dim=1, keepdim=True)  # (A, 1)
+        candidate = (torch.sign(res) == seed_sign[:, None]) & (err >= thresh)
+        candidate[rows, seed] = True
+        dists = torch.linalg.vector_norm(pts_all[None, :, :] - pts_all[seed][:, None, :], dim=-1)  # (A, V)
+        dists = torch.where(candidate, dists, torch.inf)
+        k = min(int(tc.k_neighbors), V)
+        near_d, near = torch.topk(dists, k, dim=1, largest=False)  # (A, k)
+        w = torch.isfinite(near_d).to(self.dtype)  # (A, k) valid cluster members
+        w_sum = w.sum(dim=1, keepdim=True)  # (A, 1) >= 1
+
+        pts = pts_all[near]  # (A, k, 3)
+        centroid = (w[..., None]*pts).sum(dim=1)/w_sum  # (A, 3)
+        offs = (pts - centroid[:, None, :])*w[..., None]  # (A, k, 3), zero for invalid members
+        cov = offs.transpose(1, 2) @ offs/w_sum[..., None]  # (A, 3, 3)
+        _, eigvecs = torch.linalg.eigh(cov)  # ascending eigenvalues, (A, 3, 3) columns
+
+        # thin axis: mean target normal, falling back to the smallest PCA axis
+        axis_n = eigvecs[:, :, 0]
+        if normals is not None:
+            mean_n = (w[..., None]*normals[0][near]).sum(dim=1)
+            mean_len = torch.linalg.vector_norm(mean_n, dim=-1, keepdim=True)
+            axis_n = torch.where(mean_len > 1e-3, mean_n/mean_len.clamp_min(1e-12), axis_n)
+        axis_n = F.normalize(axis_n, p=2, dim=-1)
+
+        # first tangent axis: largest PCA axis of the cluster projected onto the tangent plane
+        tan_offs = offs - (offs*axis_n[:, None, :]).sum(dim=-1, keepdim=True)*axis_n[:, None, :]
+        tan_cov = tan_offs.transpose(1, 2) @ tan_offs  # (A, 3, 3)
+        axis_u = torch.linalg.eigh(tan_cov)[1][:, :, 2]
+        axis_u = axis_u - (axis_u*axis_n).sum(dim=-1, keepdim=True)*axis_n
+        # degenerate clusters (e.g. a single point): any direction perpendicular to the normal
+        helper = torch.where(axis_n[:, :1].abs() < 0.9, axis_n.new_tensor([1.0, 0.0, 0.0]), axis_n.new_tensor([0.0, 1.0, 0.0]))
+        fallback_u = torch.linalg.cross(axis_n, helper, dim=-1)
+        axis_u = torch.where(torch.linalg.vector_norm(axis_u, dim=-1, keepdim=True) > 1e-6, axis_u, fallback_u)
+        axis_u = F.normalize(axis_u, p=2, dim=-1)
+        axis_v = torch.linalg.cross(axis_n, axis_u, dim=-1)  # right handed: u x v = n
+
+        # half extents: tangent spread of the cluster, thickness from the error magnitude
+        half_u = (offs*axis_u[:, None, :]).sum(dim=-1).abs().amax(dim=1)
+        half_v = (offs*axis_v[:, None, :]).sum(dim=-1).abs().amax(dim=1)
+        depth = (w*res.gather(1, near).abs()).sum(dim=1)/w_sum.squeeze(1)  # mean |sdf| of the cluster
+        half_n = 0.5*depth
+        half = torch.stack([half_u, half_v, half_n], dim=-1).clamp(r_min, r_max)  # (A, 3)
+
+        # additive boxes sit inward of the target surface, subtractive ones outward
+        center = centroid - (seed_sign*half[:, 2])[:, None]*axis_n  # (A, 3)
+
+        # local = R^T (p - center) = quat_apply(q, p) - t  with  q = quat(R^T), t = R^T center
+        R = torch.stack([axis_u, axis_v, axis_n], dim=-1)  # (A, 3, 3) columns are the box axes
+        Rt = R.transpose(1, 2)
+        rotation = quat_from_matrix(Rt)[:, None, :]  # (A, 1, 4)
+        translation = (Rt @ center[..., None]).squeeze(-1)[:, None, :]  # (A, 1, 3)
+
+        params = torch.zeros((A, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
+        params[:, :3, 0, 0] = half
+        # small nonzero inflate / smoothing so gradient descent can move them (|x| has zero grad at 0)
+        inflate = torch.full((A, 1), 0.1*r_min, device=self.device, dtype=self.dtype)
+        if cfg.init.do_smoothing:
+            smoothing = 0.25*half.amin(dim=-1, keepdim=True)
+        else:
+            smoothing = torch.zeros((A, 1), device=self.device, dtype=self.dtype)
+
+        return {
+            "func_ids": torch.full((A,), BOX_ID, device=self.device, dtype=self.func_ids.dtype),
+            "ids": torch.rand((A,), device=self.device, dtype=self.dtype),
+            "signs": seed_sign[:, None],
+            "rotations": rotation,
+            "translations": translation,
+            "inflates": inflate,
+            "smoothings": smoothing,
+            "params": params,
+        }
+
+
+    def mutate_structure(self, verts: torch.Tensor, normals: torch.Tensor | None, keep_count: int) -> None:
+        """
+        Targeted structural mutation. Each individual except the first `keep_count` either gains a node
+        covering a high error region (appended last, see `targeted_nodes`), loses a random node, or is unchanged.
+        Args:
+            verts (torch.Tensor): (1, V, 3) target points
+            normals (torch.Tensor | None): (1, V, 3) target normals
+            keep_count (int): individuals at population[:keep_count] are not mutated
+        """
+        tc = cfg.train.targeted
+        P = len(self.population)
+        counts = self.node_counts
+        N = self.node_to_indiv.numel()
+
+        u = torch.rand((P,), device=self.device)
+        u[:keep_count] = 2.0  # never selected
+        add = (u < tc.add_p) & (counts < tc.max_nodes)
+        if self.func_weights[BOX_ID] <= 0:
+            add[:] = False  # targeted nodes are boxes, which func_weights excludes
+        delete = (u >= tc.add_p) & (u < tc.add_p + tc.delete_p) & (counts > 1)
+        add_indivs = add.nonzero(as_tuple=True)[0]
+        del_indivs = delete.nonzero(as_tuple=True)[0]
+        if add_indivs.numel() == 0 and del_indivs.numel() == 0:
+            return
+
+        offsets = torch.cumsum(F.pad(counts[:-1], (1, 0)), dim=0)  # (P,)
+        survive = torch.ones((N,), device=self.device, dtype=torch.bool)
+        # never delete position 0: the first node's sign applies to the whole sdf, so removing it could
+        # promote a subtractive node to first and invert the shape (counts > 1 here, so 1..count-1 is non-empty)
+        del_pos = 1 + (torch.rand((del_indivs.numel(),), device=self.device)*(counts[del_indivs] - 1)).long().clamp_max(counts[del_indivs] - 2)
+        survive[offsets[del_indivs] + del_pos] = False
+
+        new: dict[str, torch.Tensor] | None = None
+        if add_indivs.numel() > 0:
+            # individuals whose sdf is nan / inf somewhere have no usable error signal, so they get no node
+            res = self.residuals(verts, add_indivs)
+            finite = torch.isfinite(res).all(dim=1)
+            add_indivs, res = add_indivs[finite], res[finite]
+            if add_indivs.numel() > 0:
+                new = self.targeted_nodes(verts, normals, add_indivs, res)
+        if add_indivs.numel() == 0 and del_indivs.numel() == 0:
+            return
+
+        A = add_indivs.numel()
+        if new is not None:
+            for field in PER_NODE_FIELDS:
+                setattr(self, field, torch.cat([getattr(self, field), new[field].to(getattr(self, field).dtype)]))
+
+        # order nodes by (individual, position); new nodes go after the last node of their individual
+        S = int(counts.max().item()) + 1
+        pos = torch.arange(N, device=self.device) - offsets[self.node_to_indiv]
+        old_idx = survive.nonzero(as_tuple=True)[0]
+        keys = torch.cat([self.node_to_indiv[old_idx]*S + pos[old_idx], add_indivs*S + counts[add_indivs]])
+        node_idx = torch.cat([old_idx, N + torch.arange(A, device=self.device)])
+        node_indiv = torch.cat([self.node_to_indiv[old_idx], add_indivs])
+        order = torch.argsort(keys)
+        self._apply_layout(node_idx[order], node_indiv[order], P)
+
+        self._mutate_colors(torch.cat([add_indivs, del_indivs]))
+
+
+    def gen_batches(self, k: int, deduplicate: bool = False, indivs: list[int] | None = None) -> list[torch.Tensor]:
         """
         Greedily packs individuals into batches of at most `k` unique (or total, if
         `deduplicate=False`) nodes, breaking ties by minimum combined function types.
+        Packs only `indivs` if given, otherwise the whole population.
         """
         P = len(self.population)
+        members = list(range(P)) if indivs is None else indivs
         counts_cpu = self.node_counts.cpu().tolist()
         funcs_cpu = self.func_ids.cpu().tolist()
 
         # Bitmask of SDF function types used by each individual
-        pop_func_masks: list[int] = []
-        for indiv in self.population:
+        pop_func_masks: dict[int, int] = {}
+        for i in members:
             mask = 0
-            for idx in indiv.tolist():
+            for idx in self.population[i].tolist():
                 mask |= 1 << funcs_cpu[idx]
-            pop_func_masks.append(mask)
+            pop_func_masks[i] = mask
 
-        unassigned = set(range(P))
+        unassigned = set(members)
         batches: list[torch.Tensor] = []
 
         if not deduplicate:
@@ -853,9 +1047,9 @@ class Population:
             return batches
 
         ids_cpu: list[float] = self.ids.cpu().tolist()
-        pop_ids: list[set[float]] = [
-            {ids_cpu[idx] for idx in indiv.tolist()} for indiv in self.population
-        ]
+        pop_ids: dict[int, set[float]] = {
+            i: {ids_cpu[idx] for idx in self.population[i].tolist()} for i in members
+        }
 
         while unassigned:
             seed = min(unassigned, key=lambda i: pop_func_masks[i].bit_count())
