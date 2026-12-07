@@ -1,6 +1,5 @@
 # crossover / mutation operators, gene definitions
 
-import random
 from dataclasses import dataclass
 from collections.abc import Callable
 from typing import cast, Any, Self
@@ -307,6 +306,7 @@ class Population:
         self.dtype = dtype
         self.device = device
         weights = torch.tensor(func_weights, device=self.device, dtype=dtype)
+        self.func_weights = weights
         
         # figure out how many nodes each individual has
         self.node_counts = torch.randint(min_nodes, max_nodes + 1, (cfg.train.pop_size,), device=self.device, dtype=torch.int64)
@@ -787,9 +787,12 @@ class Population:
         self.params[idx] += torch.normal(0.0, cfg.train.mut_std, (K, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
         
         convert_idx = convert_mask.nonzero(as_tuple=True)[0]
-        for node_idx in convert_idx:
-            updated = self.get_node(node_idx).remap(random.choice(SDF_FUNCS)[0])
-            self.set_node(node_idx, updated)
+        if convert_idx.numel() > 0:
+            targets = torch.multinomial(self.func_weights, convert_idx.numel(), replacement=True).tolist()
+            for node_idx, target in zip(convert_idx, targets):
+                self.set_node(node_idx, self.get_node(node_idx).remap(SDF_FUNCS[target][0]))
+            # remap copies the source id, but the node changed so deduplication must not treat it as the original
+            self.ids[convert_idx] = torch.rand((convert_idx.numel(),), device=self.device, dtype=self.dtype)
     
     
     def gen_batches(self, k: int, deduplicate: bool = False) -> list[torch.Tensor]:

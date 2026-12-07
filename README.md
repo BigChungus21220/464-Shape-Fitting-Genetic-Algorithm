@@ -60,6 +60,7 @@ Each individual, $j$ has $C_j$ genes:
 
 Mutation:
  - Add a random amount to a $X_{j, t}$, $q_{j, t}$, $o_{j, t}$, $d_{j, t}$, or $k_{j, t}$
+ - Convert a primitive to another type ($P_{j, t}$), drawn by `func_weights`
 
 Crossover:
  - Each parent selects each of its genes with a 50% chance to pass of to the child
