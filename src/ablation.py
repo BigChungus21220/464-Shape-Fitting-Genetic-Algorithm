@@ -17,6 +17,10 @@ base_config = Path("src/config.yaml")
 with base_config.open("r", encoding="utf-8") as f:
     base_cfg: dict[str, Any] = yaml.safe_load(f) or {}
 
+# fixed seed so every ablation starts from the same random state
+SEED = 0
+base_cfg.setdefault("setup", {})["seed"] = SEED
+
 out_base = Path("ablations")
 out_base.mkdir(exist_ok=True)
 
