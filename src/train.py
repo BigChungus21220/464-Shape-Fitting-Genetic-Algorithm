@@ -1,5 +1,6 @@
 # main genetic algorithm loop
 
+import random
 import torch
 import trimesh
 import numpy as np
@@ -37,6 +38,7 @@ def run(shape: str, run_dir: Path):
             item.unlink()
     
     if cfg.setup.seed is not None:
+        random.seed(cfg.setup.seed)
         torch.manual_seed(cfg.setup.seed)
         np.random.seed(cfg.setup.seed)
 
