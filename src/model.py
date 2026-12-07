@@ -27,6 +27,8 @@ MAX_PARAMS = max(n for _, n in SDF_FUNCS)
 COLOR_DIM = 8
 COLOR_MUT = 0.01
 GRAD_DESC_FIELDS = ("rotations", "translations", "inflates", "smoothings", "params")
+# every tensor indexed by node (N, ...)
+PER_NODE_FIELDS = ("func_ids", "ids", "signs", *GRAD_DESC_FIELDS)
 
 
 @dataclass
@@ -332,6 +334,83 @@ class Population:
         self.params = torch.normal(0.0, std, (N, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
 
 
+    def _fold_batch(
+        self,
+        indiv_idx: torch.Tensor,
+        verts: torch.Tensor,
+        per_indiv_verts: bool = False,
+        deduplicate: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Evaluates the sdf of each individual in a batch at verts.
+
+        Args:
+            indiv_idx (torch.Tensor): (B,) population indices of the batch
+            verts (torch.Tensor): (1, V, 3) shared points, or (B, V, 3) per individual if `per_indiv_verts`
+            per_indiv_verts (bool): whether each individual gets its own copy of the points
+            deduplicate (bool): evaluate nodes with shared ids once (not with `per_indiv_verts`)
+
+        Returns:
+            indiv_sdfs (B, V), bnodes (K,) batch node -> N, bcounts (B,), boffsets (B,) individual -> batch node
+        """
+        if per_indiv_verts and deduplicate:
+            raise ValueError("deduplicate is not supported with per_indiv_verts.")
+
+        V = verts.shape[1]
+        indivs = [self.population[i] for i in indiv_idx.tolist()]  # B -> (I -> N)
+
+        bnodes = torch.cat(indivs)  # K -> N
+        bcounts = self.node_counts[indiv_idx]  # (B,)
+        boffsets = torch.cumsum(F.pad(bcounts[:-1], (1, 0)), dim=0)  # B -> K
+        max_bcount = cast(int, bcounts.max().item())
+
+        if deduplicate:
+            unique_to_bnodes, bnodes_to_unique = unique_indices(self.ids[bnodes])  # U -> K, K -> U
+            unique_to_nodes = bnodes[unique_to_bnodes]  # U -> N
+        else:
+            bnodes_to_unique = None
+            unique_to_nodes = bnodes  # U == K
+
+        U = unique_to_nodes.numel()
+        func_ids = self.func_ids[unique_to_nodes]  # (U,)
+
+        node_verts = verts.repeat_interleave(bcounts, dim=0) if per_indiv_verts else verts  # (K, V, 3) or (1, V, 3)
+
+        transformed = quat_apply(self.rotations[unique_to_nodes], node_verts) - self.translations[unique_to_nodes]  # (U, V, 3)
+
+        node_sdfs = torch.empty((U, V), device=self.device, dtype=self.dtype)  # (U, V)
+        for f_id, (func, n_params) in enumerate(SDF_FUNCS):
+            local_idx = (func_ids == f_id).nonzero(as_tuple=True)[0]  # H -> U
+            if local_idx.numel() == 0:
+                continue
+
+            node_idx = unique_to_nodes[local_idx]  # H -> N
+            params = self.params[node_idx, :n_params].unbind(1)  # n_params x (H, 1, 1)
+            samples = transformed[local_idx]  # (H, V, 3)
+            node_sdfs[local_idx] = func(samples, *params)  # (H, V)
+
+        inflated_sdfs = node_sdfs - self.inflates[unique_to_nodes].abs()
+
+        # step over all indiv nodes at once
+        first_idx = bnodes_to_unique[boffsets] if bnodes_to_unique is not None else boffsets
+        # apply the first node's sign, matching SDF.__call__
+        indiv_sdfs = self.signs[bnodes[boffsets]] * inflated_sdfs[first_idx]  # (B, V)
+
+        for i in range(1, max_bcount):
+            valid_idx = (i < bcounts).nonzero(as_tuple=True)[0]  # B -> R
+            step_offsets = boffsets[valid_idx] + i  # R -> K
+            node_idx = bnodes[step_offsets]  # R -> N
+            s = self.signs[node_idx]
+            k = self.smoothings[node_idx]
+            sdf_idx = bnodes_to_unique[step_offsets] if bnodes_to_unique is not None else step_offsets
+            sdf = inflated_sdfs[sdf_idx]  # (R, V)
+
+            updated = s * sdUnion(s * indiv_sdfs[valid_idx], sdf, k)
+            indiv_sdfs = indiv_sdfs.index_copy(0, valid_idx, updated)
+
+        return indiv_sdfs, bnodes, bcounts, boffsets
+
+
     def evaluate(
         self,
         verts: torch.Tensor,
@@ -356,63 +435,15 @@ class Population:
         with torch.set_grad_enabled(backward or use_normal):
             for indiv_idx in batches:  # B -> P
                 B = indiv_idx.shape[0]
-                indivs = [self.population[i] for i in indiv_idx.tolist()]  # B -> (I -> N)
-
-                bnodes = torch.cat(indivs)  # K -> N
-                bcounts = self.node_counts[indiv_idx]  # (B,)
-                boffsets = torch.cumsum(F.pad(bcounts[:-1], (1, 0)), dim=0)  # B -> K
-                max_bcount = cast(int, bcounts.max().item())
-
-                if deduplicate:
-                    unique_to_bnodes, bnodes_to_unique = unique_indices(self.ids[bnodes])  # U -> K, K -> U
-                    unique_to_nodes = bnodes[unique_to_bnodes]  # U -> N
-                else:
-                    bnodes_to_unique = None
-                    unique_to_nodes = bnodes  # U == K
-
-                U = unique_to_nodes.numel()
-                func_ids = self.func_ids[unique_to_nodes]  # (U,)
 
                 if use_normal:
                     # Independent (B, V, 3) input per individual so autograd does not sum across B
                     batch_verts = verts.expand(B, V, 3).clone().requires_grad_(True)
-                    node_verts = batch_verts.repeat_interleave(bcounts, dim=0)  # (K, V, 3)
+                    indiv_sdfs, bnodes, bcounts, boffsets = self._fold_batch(indiv_idx, batch_verts, per_indiv_verts=True)
                 else:
                     batch_verts = None
-                    node_verts = verts  # (1, V, 3)
+                    indiv_sdfs, bnodes, bcounts, boffsets = self._fold_batch(indiv_idx, verts, deduplicate=deduplicate)
 
-                transformed = quat_apply(self.rotations[unique_to_nodes], node_verts) - self.translations[unique_to_nodes]  # (U, V, 3)
-
-                node_sdfs = torch.empty((U, V), device=self.device, dtype=self.dtype)  # (U, V)
-                for f_id, (func, n_params) in enumerate(SDF_FUNCS):
-                    local_idx = (func_ids == f_id).nonzero(as_tuple=True)[0]  # H -> U
-                    if local_idx.numel() == 0:
-                        continue
-
-                    node_idx = unique_to_nodes[local_idx]  # H -> N
-                    params = self.params[node_idx, :n_params].unbind(1)  # n_params x (H, 1, 1)
-                    samples = transformed[local_idx]  # (H, V, 3)
-                    node_sdfs[local_idx] = func(samples, *params)  # (H, V)
-
-                inflated_sdfs = node_sdfs - self.inflates[unique_to_nodes].abs()
-
-                # step over all indiv nodes at once
-                first_idx = bnodes_to_unique[boffsets] if bnodes_to_unique is not None else boffsets
-                # apply the first node's sign, matching SDF.__call__
-                indiv_sdfs = self.signs[bnodes[boffsets]] * inflated_sdfs[first_idx]  # (B, V)
-
-                for i in range(1, max_bcount):
-                    valid_idx = (i < bcounts).nonzero(as_tuple=True)[0]  # B -> R
-                    step_offsets = boffsets[valid_idx] + i  # R -> K
-                    node_idx = bnodes[step_offsets]  # R -> N
-                    s = self.signs[node_idx]
-                    k = self.smoothings[node_idx]
-                    sdf_idx = bnodes_to_unique[step_offsets] if bnodes_to_unique is not None else step_offsets
-                    sdf = inflated_sdfs[sdf_idx]  # (R, V)
-
-                    updated = s * sdUnion(s * indiv_sdfs[valid_idx], sdf, k)
-                    indiv_sdfs = indiv_sdfs.index_copy(0, valid_idx, updated)
-                    
                 #####################
                 # loss calculations #
                 #####################
@@ -683,6 +714,18 @@ class Population:
             new_node_to_indiv = selected_children[order]
 
         # 4. Rebuild structural mappings and gather all per-node tensors
+        self._apply_layout(gather_idx, new_node_to_indiv, P)
+
+
+    def _apply_layout(self, gather_idx: torch.Tensor, new_node_to_indiv: torch.Tensor, P: int) -> None:
+        """
+        Replaces the node layout: new node j is old node `gather_idx[j]` and belongs to individual
+        `new_node_to_indiv[j]`. `new_node_to_indiv` must be sorted so each individual's nodes are contiguous.
+        Args:
+            gather_idx (torch.Tensor): (N_new,) old node index for each new node
+            new_node_to_indiv (torch.Tensor): (N_new,) sorted individual index of each new node
+            P (int): population size
+        """
         new_node_counts = torch.bincount(new_node_to_indiv, minlength=P)
         N_new = gather_idx.shape[0]
 
@@ -695,16 +738,15 @@ class Population:
             )
         )
 
-        self.func_ids = self.func_ids[gather_idx]
-        self.ids = self.ids[gather_idx]
-        self.rotations = self.rotations[gather_idx]
-        self.translations = self.translations[gather_idx]
-        self.inflates = self.inflates[gather_idx]
-        self.smoothings = self.smoothings[gather_idx]
-        self.signs = self.signs[gather_idx]
-        self.params = self.params[gather_idx]
+        for field in PER_NODE_FIELDS:
+            setattr(self, field, getattr(self, field)[gather_idx])
     
     
+    def _mutate_colors(self, indivs: torch.Tensor) -> None:
+        """Moves each given individual's color by a random unit-length step (tracks speciation)."""
+        self.colors[indivs] += F.normalize(torch.normal(0.0, COLOR_MUT, (indivs.numel(), COLOR_DIM), device=self.device, dtype=self.dtype), p=2, dim=-1)
+
+
     def mutate(self, keep: torch.Tensor):
         """
         Mutates all nodes with probability p_mut
@@ -731,8 +773,7 @@ class Population:
         
         # get the indices of pop which have changed
         back_idx = torch.unique(self.node_to_indiv[idx])
-        D = back_idx.shape[0]
-        self.colors[back_idx] += F.normalize(torch.normal(0.0, COLOR_MUT, (D, COLOR_DIM), device=self.device, dtype=self.dtype), p=2, dim=-1)
+        self._mutate_colors(back_idx)
         
         self.ids[idx] = torch.rand((K,), device=self.device, dtype=self.dtype)
         
