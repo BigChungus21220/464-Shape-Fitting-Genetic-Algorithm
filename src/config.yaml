@@ -45,7 +45,7 @@ loss:
   charbonnier_eps: 0.001
 
 setup:
-  max_nodes_per_batch: 256
+  max_nodes_per_batch: 2048
   device: cuda # cuda, cpu, or null
   seed: null # int or null
 
