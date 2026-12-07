@@ -116,7 +116,7 @@ def run(shape: str, run_dir: Path):
             plot_loss(iter)
             plot_metrics(iter)
             
-        if iter % cfg.report.save_every == 0:
+        if cfg.report.save_every and iter % cfg.report.save_every == 0: # null disables intermediate model files
             write_model_files(iter, sdfs)
 
 
