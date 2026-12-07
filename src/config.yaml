@@ -18,6 +18,7 @@ init:
   std: 0.1
   min_nodes: 10
   max_nodes: 30
+  do_smoothing: true
   p_add: 0.95
   func_weights: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 

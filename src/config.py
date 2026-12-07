@@ -3,10 +3,10 @@ from pathlib import Path
 import yaml
 
 
-class ConfigNode(dict[str, Any]):
+class ConfigNode(dict[Any, Any]):
     def __init__(
         self,
-        data: dict[str, Any] | None = None,
+        data: dict[Any, Any] | None = None,
         _path: tuple[str, ...] = (),
         _root: "ConfigNode | None" = None,
     ):

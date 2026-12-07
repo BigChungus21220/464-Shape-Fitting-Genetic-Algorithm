@@ -324,7 +324,10 @@ class Population:
         self.rotations = quat_random(N, torch.pi, device=self.device, dtype=self.dtype)
         self.translations = torch.normal(0.0, std, (N, 1, 3), device=self.device, dtype=self.dtype)
         self.inflates = torch.normal(0.0, std, (N, 1),device=self.device, dtype=self.dtype)
-        self.smoothings = torch.normal(0.0, std,(N, 1), device=self.device, dtype=self.dtype)
+        if cfg.init.do_smoothing:
+            self.smoothings = torch.normal(0.0, std,(N, 1), device=self.device, dtype=self.dtype)
+        else:
+            self.smoothings = torch.full((N, 1), 0.0, device=self.device, dtype=self.dtype)
         self.signs = torch.where(torch.rand((N, 1)) < p_add, 1.0, -1.0).to(self.dtype).to(self.device)
         self.params = torch.normal(0.0, std, (N, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
 
@@ -738,7 +741,8 @@ class Population:
         
         self.translations[idx] += torch.normal(0.0, cfg.train.mut_std, (K, 1, 3), device=self.device, dtype=self.dtype)
         self.inflates[idx] += torch.normal(0.0, cfg.train.mut_std, (K, 1), device=self.device, dtype=self.dtype)
-        self.smoothings[idx] += torch.normal(0.0, cfg.train.mut_std,(K, 1), device=self.device, dtype=self.dtype)
+        if cfg.init.do_smoothing:
+            self.smoothings[idx] += torch.normal(0.0, cfg.train.mut_std,(K, 1), device=self.device, dtype=self.dtype)
         self.params[idx] += torch.normal(0.0, cfg.train.mut_std, (K, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
         
         convert_idx = convert_mask.nonzero(as_tuple=True)[0]
