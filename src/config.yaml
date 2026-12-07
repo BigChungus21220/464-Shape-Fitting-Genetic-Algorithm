@@ -41,7 +41,7 @@ train:
 loss:
   normal_weight: 0.001
   smoothing_weight: 0.005
-  node_count_weight: 0.05
+  node_count_weight: 0.1 # loss *= 1 + node_count_weight*node_count
   charbonnier_eps: 0.001
 
 setup:

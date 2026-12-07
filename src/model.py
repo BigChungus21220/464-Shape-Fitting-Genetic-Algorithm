@@ -460,7 +460,7 @@ class Population:
                     batch_loss = batch_loss + cfg.loss.smoothing_weight * indiv_smooth
 
                 # node count regularization
-                batch_loss *= 1 + 0.1*bcounts
+                batch_loss *= 1 + cfg.loss.node_count_weight*bcounts
 
                 if backward:
                     batch_loss.sum().backward()
