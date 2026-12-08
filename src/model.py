@@ -604,8 +604,7 @@ class Population:
         # create bool mask for nodes belonging to top_indivs
         node_mask = torch.isin(self.node_to_indiv, top_indivs)
         for attr in ["func_ids", "signs", "node_to_indiv", "ids", *GRAD_DESC_FIELDS]:
-            if hasattr(self, attr):
-                setattr(self, attr, getattr(self, attr)[node_mask])
+            setattr(self, attr, getattr(self, attr)[node_mask])
 
         # Remap self.population and node indices to the newly sliced arrays (0 .. N_kept - 1)
         old_to_new = torch.full((node_mask.numel(),), -1, device=self.device, dtype=torch.int64)
@@ -613,10 +612,8 @@ class Population:
         self.population = [old_to_new[self.population[i]] for i in top_indivs.tolist()]
         self.pop_size = len(self.population)
         
-        if hasattr(self, "node_counts"):
-            self.node_counts = self.node_counts[top_indivs]
-        if hasattr(self, "colors"):
-            self.colors = self.colors[top_indivs]
+        self.node_counts = self.node_counts[top_indivs]
+        self.colors = self.colors[top_indivs]
 
         indiv_map = torch.full((losses.numel(),), -1, device=self.device, dtype=torch.int64)
         indiv_map[top_indivs] = torch.arange(top_indivs.numel(), device=self.device)
@@ -630,8 +627,7 @@ class Population:
             final_losses = self.evaluate(verts, batches, normals)
             order = torch.argsort(final_losses, descending=False)
             self.population = [self.population[i] for i in order.tolist()]
-            if hasattr(self, "colors"):
-                self.colors = self.colors[order]
+            self.colors = self.colors[order]
 
         return stats
         
