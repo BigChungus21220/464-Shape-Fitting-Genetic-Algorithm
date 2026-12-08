@@ -108,7 +108,7 @@ class SDF(ix.sdf.SDFProtocol):
     def __call__(self, p: torch.Tensor):
         """Evaluates the function at verts, (..., 3) -> (...)"""
         p_flat = p.flatten(end_dim=-2).unsqueeze(0)
-        sdf = self.nodes[0].sign*self.nodes[0](p_flat)
+        sdf = self.nodes[0](p_flat)
         for i in range(1, len(self.nodes)):
             node = self.nodes[i]
 
@@ -398,8 +398,7 @@ class Population:
 
         # step over all indiv nodes at once
         first_idx = bnodes_to_unique[boffsets] if bnodes_to_unique is not None else boffsets
-        # apply the first node's sign, matching SDF.__call__
-        indiv_sdfs = self.signs[bnodes[boffsets]] * inflated_sdfs[first_idx]  # (B, V)
+        indiv_sdfs = inflated_sdfs[first_idx]  # (B, V)
 
         for i in range(1, max_bcount):
             valid_idx = (i < bcounts).nonzero(as_tuple=True)[0]  # B -> R
@@ -493,7 +492,7 @@ class Population:
                         / num_ops
                     )
 
-                    batch_loss = batch_loss + cfg.loss.smoothing_weight * indiv_smooth
+                    batch_loss += cfg.loss.smoothing_weight*indiv_smooth
 
                 # node count regularization
                 batch_loss *= 1 + cfg.loss.node_count_weight*bcounts
