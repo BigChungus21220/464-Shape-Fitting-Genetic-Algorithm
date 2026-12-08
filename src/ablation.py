@@ -17,9 +17,7 @@ base_config = Path("src/config.yaml")
 with base_config.open("r", encoding="utf-8") as f:
     base_cfg: dict[str, Any] = yaml.safe_load(f) or {}
 
-# fixed seed so every ablation starts from the same random state
-SEED = 0
-base_cfg.setdefault("setup", {})["seed"] = SEED
+TRIALS = 5
 
 out_base = Path("ablations")
 out_base.mkdir(exist_ok=True)
@@ -35,9 +33,9 @@ shapes = [
 # list of modifications to the base config for each ablation study
 ablations: list[tuple[str, dict[str, Any]]] = [
     ("base", {}),
-    ("no_resample", {
-        "preproc": { "resample": None }
-    }),
+    #("no_resample", {
+    #    "preproc": { "resample": None }
+    #}),
     ("no_smoothing", {
         "init": { "do_smoothing": False },
         "loss": { "smoothing_weight": 0.0 }
@@ -47,61 +45,69 @@ ablations: list[tuple[str, dict[str, Any]]] = [
             "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(6)] }
         }) for (i, name) in enumerate(["box", "ring", "segment", "cylinder", "capped_cone", "point"])
     ],
-    ("no_convert", {
+    ("no_convert_mutation", {
         "train": { "convert_p": 0.0 }
     }),
     ("no_targeted_mutation", {
         "train": { "targeted": None }
     }),
-    ("no_keep_best", {
-        "train": { "keep_best": 0 }
-    }),
-    ("no_fitness_sharing", {
-        "train": { "fitness_sharing": False }
-    }),
+    #("no_keep_best", {
+    #    "train": { "keep_best": 0 }
+    #}),
+    #("no_fitness_sharing", {
+    #    "train": { "fitness_sharing": False }
+    #}),
+    # for fair comparison, it makes sense to keep the post-processing stage
     ("no_refinement", {
         "train": { "refine": None }
     }),
-    ("no_normal_loss", {
-        "loss": { "normal_weight": 0.0 }
-    }),
-    ("no_complexity_loss", {
-        "loss": { "node_count_weight": 0.0 }
-    })
+    #("no_normal_loss", {
+    #    "loss": { "normal_weight": 0.0 }
+    #}),
+    #("no_complexity_loss", {
+    #    "loss": { "node_count_weight": 0.0 }
+    #})
 ]
 
 failing: list[tuple[str, str]] = []
 for i, (name, modification) in enumerate(ablations):
     ablation_folder = out_base / name
     ablation_folder.mkdir(exist_ok=True)
-    ablation_config = ablation_folder / "config.yaml"
-    
-    # save modified config
-    cfg = deep_update(copy.deepcopy(base_cfg), modification)
-    with ablation_config.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(cfg, f, sort_keys=False)
-    
-    print(f"Running Ablation {name} ({i+1}/{len(ablations)})")
-    # run fitting on each model
-    for j, shape in enumerate(shapes):
-        shape_path = Path(shape)
-        model_folder = ablation_folder / shape_path.stem
-        model_folder.mkdir(exist_ok=True)
+
+    for k in range(TRIALS):
+        trial_folder = model_folder = ablation_folder / str(k)
+        trial_config = ablation_folder / "config.yaml"
         
-        print(f"Fitting {shape} ({j+1}/{len(shapes)})")
+        # save modified config
+        cfg = deep_update(copy.deepcopy(base_cfg), modification)
+        if "setup" in cfg:
+            cfg["setup"]["seed"] = k
+        else:
+            cfg["setup"] = {"seed": k}
+        with trial_config.open("w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False)
         
-        # call main
-        try:
-            result = subprocess.run([
-                sys.executable,
-                "src/main.py",
-                shape,
-                "-o", str(model_folder.resolve()),
-                "-c", str(ablation_config.resolve()),
-            ], capture_output=True, text=True, check=True)
-        except subprocess.CalledProcessError as e:
-            print(f"Fitting failed on {shape} for ablation {name} with error: {e.returncode}: {e.stderr}")
-            failing.append((name, shape))
+        print(f"Running Ablation {name} ({i+1}/{len(ablations)}), Trial {k+1}/{TRIALS}")
+        # run fitting on each model
+        for j, shape in enumerate(shapes):
+            shape_path = Path(shape)
+            model_folder = trial_folder  / shape_path.stem
+            model_folder.mkdir(exist_ok=True)
+            
+            print(f"Fitting {shape} ({j+1}/{len(shapes)})")
+            
+            # call main
+            try:
+                result = subprocess.run([
+                    sys.executable,
+                    "src/main.py",
+                    shape,
+                    "-o", str(model_folder.resolve()),
+                    "-c", str(trial_config.resolve()),
+                ], capture_output=True, text=True, check=True)
+            except subprocess.CalledProcessError as e:
+                print(f"Fitting failed on {shape} for ablation {name} with error: {e.returncode}: {e.stderr}")
+                failing.append((name, shape))
 
 if len(failing) != 0:            
     print(f"Failing ablations: {failing}")
