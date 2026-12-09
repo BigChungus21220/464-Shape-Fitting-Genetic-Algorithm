@@ -5,6 +5,9 @@ import subprocess
 import sys
 import copy
 
+from main import shapes
+from sdf import SDF_FUNCS
+
 def deep_update(base: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
     for key, value in updates.items():
         if isinstance(value, dict) and isinstance(base.get(key), dict):
@@ -22,15 +25,6 @@ TRIALS = 5
 out_base = Path("ablations")
 out_base.mkdir(exist_ok=True)
 
-# review: duplicate of train.shapes
-shapes = [
-    'datasets/shapes/dog.obj',
-    'datasets/shapes/hand.obj',
-    'datasets/shapes/pot.obj',
-    'datasets/shapes/rod.obj',
-    'datasets/shapes/sofa.obj'
-]
-
 # list of modifications to the base config for each ablation study
 ablations: list[tuple[str, dict[str, Any]]] = [
     ("base", {}),
@@ -43,9 +37,8 @@ ablations: list[tuple[str, dict[str, Any]]] = [
     }),
     *[
         (f"no_class_{name}", {
-            # review: hardcoded range(6) and the name list repeat the SDF_FUNCS order in model.py; they get out of sync without any error if a primitive is added or reordered
-            "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(6)] }
-        }) for (i, name) in enumerate(["box", "ring", "segment", "cylinder", "capped_cone", "point"])
+            "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(len(SDF_FUNCS))] }
+        }) for (i, (_, _, name)) in enumerate(SDF_FUNCS)
     ],
     ("no_convert_mutation", {
         "train": { "convert_p": 0.0 }
@@ -77,10 +70,9 @@ for i, (name, modification) in enumerate(ablations):
     ablation_folder.mkdir(exist_ok=True)
 
     for k in range(TRIALS):
-        # review: trial_folder is never mkdir'd, and model_folder.mkdir below has no parents=True, so a fresh ablations/ dir raises FileNotFoundError outside the try. The model_folder assignment here is also dead (overwritten in the shape loop)
-        trial_folder = model_folder = ablation_folder / str(k)
-        # review: one config path is shared by every trial of an ablation and overwritten each trial; a per-trial path would be safer
-        trial_config = ablation_folder / "config.yaml"
+        trial_folder = ablation_folder / str(k)
+        trial_folder.mkdir(exist_ok=True)
+        trial_config = trial_folder / "config.yaml"
         
         # save modified config
         cfg = deep_update(copy.deepcopy(base_cfg), modification)
@@ -102,7 +94,6 @@ for i, (name, modification) in enumerate(ablations):
             
             # call main
             try:
-                # review: `result` is unused
                 result = subprocess.run([
                     sys.executable,
                     "src/main.py",

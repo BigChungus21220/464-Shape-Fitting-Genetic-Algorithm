@@ -6,9 +6,16 @@ from datetime import datetime
 import shutil
 
 from config import cfg
-from train import run, shapes
+from train import run
 
-# review: shape list lives in train.py, and ablation.py keeps a separate copy of the same list
+shapes = [
+    'datasets/shapes/dog.obj',
+    'datasets/shapes/hand.obj',
+    'datasets/shapes/pot.obj',
+    'datasets/shapes/rod.obj',
+    'datasets/shapes/sofa.obj'
+]
+
 SHAPE_NAMES = {Path(s).stem: s for s in shapes}
 
 def main():
@@ -21,9 +28,8 @@ def main():
     cfg.load(args.config)
     
     shape = SHAPE_NAMES.get(args.shape, args.shape)
-    # review: only prints and keeps going: the run dir is created and the run then crashes in trimesh.load. Should exit here
     if not Path(shape).exists():
-        print(f"{args.shape} is not a valid path or model shorthand")
+        raise FileNotFoundError(f"{args.shape} is not a valid path or model shorthand")
     
     # each run gets its own timestamped folder: <out_dir>/<YYYY-MM-DD_HH-MM-SS>/
     run_dir = Path(args.out_dir)/datetime.now().strftime("%Y-%m-%d_%H-%M-%S")

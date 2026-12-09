@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from model import SDFNode
 from sdf import sdBox, sdRingSegment, sdSegment, sdCappedCylinder, sdCappedCone, sdPoint, SdfType
-from utils import quat_apply, quat_multiply, quat_from_axis_angle, quat_between_vectors
+from utils import quat_apply, quat_multiply, quat_from_axis_angle, quat_between_vectors, quat_from_matrix
 
 
 # =====================================================================
@@ -20,12 +20,18 @@ from utils import quat_apply, quat_multiply, quat_from_axis_angle, quat_between_
 #   new_rotation = quat_mul(q_delta, old_rotation)
 #   new_translation = quat_apply(q_delta, old_translation)
 
-def _transform_local_frame(node: SDFNode, local_offset: torch.Tensor | None = None, q_delta: torch.Tensor | None = None):
+def _transform_local_frame(
+    node: SDFNode,
+    local_offset: torch.Tensor | None = None,
+    q_delta: torch.Tensor | None = None,
+    post_offset: torch.Tensor | None = None,
+):
     """
     Updates node's (rotation, translation) when local coordinates change via:
-      p_new = quat_apply(q_delta, p_old - local_offset)
+      p_new = quat_apply(q_delta, p_old - local_offset) - post_offset
     local_offset: (1, 1, 3) in old local frame
     q_delta: (1, 1, 4) rotation mapping old local axes to new local axes
+    post_offset: (1, 1, 3) in new (post-rotation) local frame
     """
     rot = node.rotation
     trans = node.translation
@@ -34,13 +40,14 @@ def _transform_local_frame(node: SDFNode, local_offset: torch.Tensor | None = No
     if q_delta is not None:
         rot = quat_multiply(q_delta, rot)
         trans = quat_apply(q_delta, trans)
+    if post_offset is not None:
+        trans = trans + post_offset
     return rot, trans
 
 def _make_node(src: SDFNode, func: SdfType, params_list: list[torch.Tensor], inflate: torch.Tensor, rotation: torch.Tensor | None = None, translation: torch.Tensor | None = None) -> SDFNode:
     params = torch.stack([p.reshape(1, 1, 1) for p in params_list], dim=1) if params_list else src.params[:, :0]
     return SDFNode(
         func=func,
-        id=src.id.clone(),
         rotation=rotation if rotation is not None else src.rotation.clone(),
         translation=translation if translation is not None else src.translation.clone(),
         inflate=inflate.reshape(1, 1),
@@ -48,6 +55,20 @@ def _make_node(src: SDFNode, func: SdfType, params_list: list[torch.Tensor], inf
         sign=src.sign.clone(),
         params=params,
     )
+    
+def _unit_vec(i: int, template: torch.Tensor):
+    x = torch.tensor([[[0.0, 0.0, 0.0]]], dtype=template.dtype, device=template.device)
+    x[..., i] = 1.0
+    return x
+    
+def _biased_inflate_pad(inflate: torch.Tensor):
+    inf = inflate.abs()*0.5
+    return inf, inf
+
+def _vertical_translate(node: SDFNode, y: torch.Tensor):
+    offset = torch.zeros_like(node.translation)
+    offset[..., 1:2] = y.reshape(1,1,1)
+    return offset
 
 # Primitive local geometry conventions (verified from SDF implementations):
 # - sdPoint:          origin (0,0,0), params: []
@@ -67,9 +88,7 @@ def _make_node(src: SDFNode, func: SdfType, params_list: list[torch.Tensor], inf
 def ring_segment_to_box(node: SDFNode) -> SDFNode:
     theta = node.params[:, 0].abs().clamp(max=math.pi)
     r = node.params[:, 1].abs()
-    inf = node.inflate.abs()
-    new_inf = 0.5 * inf
-    pad = inf - new_inf  # 0.5 * inf
+    inf, pad = _biased_inflate_pad(node.inflate)
 
     half_t = 0.5 * theta
     # Tight AABB in XY plane of ring segment spine:
@@ -84,55 +103,43 @@ def ring_segment_to_box(node: SDFNode) -> SDFNode:
 
     offset = torch.cat([torch.zeros_like(y_center), y_center, torch.zeros_like(y_center)], dim=-1).reshape(1, 1, 3)
     rot, trans = _transform_local_frame(node, local_offset=offset)
-    return _make_node(node, sdBox, [hx, hy, hz], new_inf, rot, trans)
+    return _make_node(node, sdBox, [hx, hy, hz], inf, rot, trans)
 
 def segment_to_box(node: SDFNode) -> SDFNode:
     h = node.params[:, 0].abs()
-    # review: inf / new_inf / pad boilerplate repeats in every *_to_box (and others)
-    inf = node.inflate.abs()
-    new_inf = 0.5 * inf
-    pad = 0.5 * inf
+    inf, pad = _biased_inflate_pad(node.inflate)
 
     hx = pad
     hy = 0.5 * h + pad
     hz = pad
-    # review: the `zeros_like + [..., 1:2] = v.reshape(1,1,1)` offset pattern repeats throughout this file; add a helper
-    offset = torch.zeros_like(node.translation)
-    offset[..., 1:2] = 0.5 * h.reshape(1, 1, 1)
-    rot, trans = _transform_local_frame(node, local_offset=offset)
-    return _make_node(node, sdBox, [hx, hy, hz], new_inf, rot, trans)
+    rot, trans = _transform_local_frame(node, local_offset=_vertical_translate(node, 0.5*h))
+    return _make_node(node, sdBox, [hx, hy, hz], inf, rot, trans)
 
 def cylinder_to_box(node: SDFNode) -> SDFNode:
     r = node.params[:, 0].abs()
     h = node.params[:, 1].abs()
-    inf = node.inflate.abs()
-    new_inf = 0.5 * inf
-    pad = 0.5 * inf
+    inf, pad = _biased_inflate_pad(node.inflate)
 
     hx = r + pad
     hy = r + pad
     hz = h + pad
-    return _make_node(node, sdBox, [hx, hy, hz], new_inf)
+    return _make_node(node, sdBox, [hx, hy, hz], inf)
 
 def cone_to_box(node: SDFNode) -> SDFNode:
     h = node.params[:, 0].abs()
     r1 = node.params[:, 1].abs()
     r2 = node.params[:, 2].abs()
-    inf = node.inflate.abs()
-    new_inf = 0.5 * inf
-    pad = 0.5 * inf
+    inf, pad = _biased_inflate_pad(node.inflate)
 
     r_max = torch.maximum(r1, r2)
     hx = r_max + pad
     hy = r_max + pad
     hz = h + pad
-    return _make_node(node, sdBox, [hx, hy, hz], new_inf)
+    return _make_node(node, sdBox, [hx, hy, hz], inf)
 
 def point_to_box(node: SDFNode) -> SDFNode:
-    inf = node.inflate.abs()
-    new_inf = 0.5 * inf
-    pad = 0.5 * inf
-    return _make_node(node, sdBox, [pad, pad, pad], new_inf)
+    inf, pad = _biased_inflate_pad(node.inflate)
+    return _make_node(node, sdBox, [pad, pad, pad], inf)
 
 
 # =====================================================================
@@ -164,35 +171,7 @@ def box_to_ring_segment(node: SDFNode) -> SDFNode:
     if torch.linalg.det(basis[0, 0]) < 0:
         basis[0, 0, 0, :] *= -1.0
 
-    # review: hand-rolled matrix->quat builds (w,x,y,z) at the end, but the codebase uses (x,y,z,w) (see utils.quat_apply), so the rotation is wrong for some axis permutations (e.g. box half-extents (0.4, 0.05, 0.25): IoU with the box 0.03 as-is vs 0.29 with quat_from_matrix). It also duplicates utils.quat_from_matrix: use quat_from_matrix(m)
-    # Convert rotation matrix to quaternion (w, x, y, z)
-    m = basis[0, 0]
-    tr = m[0, 0] + m[1, 1] + m[2, 2]
-    if tr > 0:
-        s = 0.5 / torch.sqrt(tr + 1.0)
-        qw = 0.25 / s
-        qx = (m[2, 1] - m[1, 2]) * s
-        qy = (m[0, 2] - m[2, 0]) * s
-        qz = (m[1, 0] - m[0, 1]) * s
-    elif (m[0, 0] > m[1, 1]) and (m[0, 0] > m[2, 2]):
-        s = 2.0 * torch.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2])
-        qw = (m[2, 1] - m[1, 2]) / s
-        qx = 0.25 * s
-        qy = (m[0, 1] + m[1, 0]) / s
-        qz = (m[0, 2] + m[2, 0]) / s
-    elif m[1, 1] > m[2, 2]:
-        s = 2.0 * torch.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2])
-        qw = (m[0, 2] - m[2, 0]) / s
-        qx = (m[0, 1] + m[1, 0]) / s
-        qy = 0.25 * s
-        qz = (m[1, 2] + m[2, 1]) / s
-    else:
-        s = 2.0 * torch.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1])
-        qw = (m[1, 0] - m[0, 1]) / s
-        qx = (m[0, 2] + m[2, 0]) / s
-        qy = (m[1, 2] + m[2, 1]) / s
-        qz = 0.25 * s
-    q_delta = torch.stack([qw, qx, qy, qz]).reshape(1, 1, 4)
+    q_delta = quat_from_matrix(basis[0, 0]).reshape(1, 1, 4)
 
     # Full dimensions including original inflate
     full_x = 2.0 * (dims[:, x_idx:x_idx+1] + inf)
@@ -218,14 +197,8 @@ def box_to_ring_segment(node: SDFNode) -> SDFNode:
     # bounding box [r*cos(theta/2), r] is centered at the box origin (0,0,0).
     y_arc_center = 0.5 * (r * torch.cos(0.5 * theta) + r)
     # In rotated frame, box center is at 0; shifting local origin by -y_arc_center puts arc at 0
-    rot, trans = _transform_local_frame(node, q_delta=q_delta)
-    offset_after_rot = torch.zeros_like(trans)
-    offset_after_rot[..., 1:2] = -y_arc_center.reshape(1, 1, 1)
-    # review: two-step 'rotate then offset' via replace() repeats in segment_to_ring_segment, box_to_segment, cylinder_to_segment, cone_to_segment; add a post-rotation offset arg to _transform_local_frame
-    rot, trans = _transform_local_frame(
-        replace(node, rotation=rot, translation=trans),
-        local_offset=offset_after_rot,
-    )
+    offset_after_rot = _vertical_translate(node, -y_arc_center)
+    rot, trans = _transform_local_frame(node, q_delta=q_delta, post_offset=offset_after_rot)
     return _make_node(node, sdRingSegment, [theta, r], new_inf, rot, trans)
 
 def segment_to_ring_segment(node: SDFNode) -> SDFNode:
@@ -240,29 +213,18 @@ def segment_to_ring_segment(node: SDFNode) -> SDFNode:
     # Rotate by +90 deg around Z so RingSegment +X aligns with Segment +Y, and RingSegment +Y aligns with Segment -X.
     # Then endpoints become (r*cos(half_t), -h/2, 0) and (r*cos(half_t), +h/2, 0).
     # Shift by (-r*cos(half_t), +h/2, 0) so endpoints sit at (0,0,0) and (0,h,0).
-    # review: unit-axis tensor construction repeats in many mappers (x/y/z_axis); add a helper
-    z_axis = torch.tensor([[[0.0, 0.0, 1.0]]], dtype=h.dtype, device=h.device)
-    q_delta = quat_from_axis_angle(z_axis, torch.full((1, 1, 1), 0.5 * math.pi, dtype=h.dtype, device=h.device))
+    q_delta = quat_from_axis_angle(_unit_vec(2, h), torch.full((1, 1, 1), 0.5 * math.pi, dtype=h.dtype, device=h.device))
 
-    # First translate segment so midpoint (0, h/2, 0) is at origin, then rotate, then offset ring center
-    mid_offset = torch.zeros_like(node.translation)
-    mid_offset[..., 1:2] = 0.5 * h.reshape(1, 1, 1)
-    rot, trans = _transform_local_frame(node, local_offset=mid_offset, q_delta=q_delta)
-
-    ring_offset = torch.zeros_like(trans)
-    ring_offset[..., 1:2] = -(r * torch.cos(half_t)).reshape(1, 1, 1)
-    rot, trans = _transform_local_frame(
-        replace(node, rotation=rot, translation=trans),
-        local_offset=ring_offset,
-    )
+    # Translate segment so midpoint (0, h/2, 0) is at origin, rotate, then offset ring center
+    mid_offset = _vertical_translate(node, 0.5 * h)
+    ring_offset = _vertical_translate(node, -r * torch.cos(half_t))
+    rot, trans = _transform_local_frame(node, local_offset=mid_offset, q_delta=q_delta, post_offset=ring_offset)
     return _make_node(node, sdRingSegment, [theta, r], node.inflate.abs(), rot, trans)
 
 def cylinder_to_ring_segment(node: SDFNode) -> SDFNode:
-    # review: 'full/near-full ring' / 'torus-like' is wrong: theta = pi is clipped to a semicircle by sdRingSegment, so a stubby cylinder becomes half a torus
     # Use segment mapping if long (h > r), or use torus (full/near-full ring) if stubby (h <= r)
     r_cyl = node.params[:, 0].abs()
     h_cyl = node.params[:, 1].abs()
-    inf = node.inflate.abs()
 
     if (h_cyl > r_cyl).item():
         seg = cylinder_to_segment(node)
@@ -271,23 +233,19 @@ def cylinder_to_ring_segment(node: SDFNode) -> SDFNode:
         # Stubby cylinder -> torus-like ring segment in XY plane (axis already Z!)
         theta = torch.full_like(r_cyl, math.pi)
         # Tube radius = half-height + inf; major radius = max(r_cyl - half-height, 0)
-        new_inf = h_cyl + inf
+        inf = h_cyl + node.inflate.abs()
         r_ring = (r_cyl - h_cyl).clamp_min(1e-4)
-        return _make_node(node, sdRingSegment, [theta, r_ring], new_inf)
+        return _make_node(node, sdRingSegment, [theta, r_ring], inf)
 
 def cone_to_ring_segment(node: SDFNode) -> SDFNode:
     cyl = cone_to_cylinder(node)
     return cylinder_to_ring_segment(cyl)
 
 def point_to_ring_segment(node: SDFNode) -> SDFNode:
-    inf = node.inflate.abs()
-    # review: rand is pointless: 180 + rand*180 deg is always clamped to pi
-    # angle = random >= 180 deg (clamped to pi since sdRingSegment clips |theta| to pi)
-    rand_deg = 180.0 + 180.0 * torch.rand_like(inf)
-    theta = torch.deg2rad(rand_deg).clamp(max=math.pi)
-    radius = 0.5 * inf
-    new_inf = 0.5 * inf
-    return _make_node(node, sdRingSegment, [theta, radius], new_inf)
+    # random angle
+    theta = 2.0*torch.pi*torch.rand_like(node.inflate)
+    inf, radius = _biased_inflate_pad(node.inflate)
+    return _make_node(node, sdRingSegment, [theta, radius], inf)
 
 
 # =====================================================================
@@ -305,23 +263,20 @@ def box_to_cylinder(node: SDFNode) -> SDFNode:
     axis_idx = torch.argmin(torch.stack([diff_0, diff_1, diff_2])).item()
 
     rem = [i for i in range(3) if i != axis_idx]
-    # review: comment says geometric mean, but the code uses the arithmetic mean
-    # Geometric mean of the two cap half-extents preserves cross-sectional area (pi*r^2 ~= 4*a*b or inscribed/avg)
+    # mean of the two cap half-extents preserves cross-sectional area (pi*r^2 ~= 4*a*b or inscribed/avg)
     r = 0.5 * (dims[:, rem[0]:rem[0]+1] + dims[:, rem[1]:rem[1]+1])
     h = dims[:, axis_idx:axis_idx+1]
 
     # Rotate chosen axis to Z
     src_axis = torch.zeros((1, 1, 3), dtype=dims.dtype, device=dims.device)
     src_axis[0, 0, axis_idx] = 1.0
-    z_axis = torch.tensor([[[0.0, 0.0, 1.0]]], dtype=dims.dtype, device=dims.device)
-    q_delta = quat_between_vectors(src_axis, z_axis)
+    q_delta = quat_between_vectors(src_axis, _unit_vec(2, h))
     rot, trans = _transform_local_frame(node, q_delta=q_delta)
     return _make_node(node, sdCappedCylinder, [r, h], node.inflate.abs(), rot, trans)
 
 def ring_segment_to_cylinder(node: SDFNode) -> SDFNode:
     theta = node.params[:, 0].abs().clamp(max=math.pi)
     r = node.params[:, 1].abs()
-    inf = node.inflate.abs()
 
     if (theta < math.pi).item():
         # Cylinder between endpoints:
@@ -329,39 +284,28 @@ def ring_segment_to_cylinder(node: SDFNode) -> SDFNode:
         # Chord vector is along +X, length = 2*r*sin(t/2), midpoint = (0, r*cos(t/2), 0)
         half_t = 0.5 * theta
         h_cyl = r * torch.sin(half_t)
-        r_cyl = 0.5 * inf
-        new_inf = 0.5 * inf
+        inf, r_cyl = _biased_inflate_pad(node.inflate)
 
-        mid = torch.zeros_like(node.translation)
-        mid[..., 1:2] = (r * torch.cos(half_t)).reshape(1, 1, 1)
-        x_axis = torch.tensor([[[1.0, 0.0, 0.0]]], dtype=r.dtype, device=r.device)
-        z_axis = torch.tensor([[[0.0, 0.0, 1.0]]], dtype=r.dtype, device=r.device)
-        q_delta = quat_between_vectors(x_axis, z_axis)
+        mid = _vertical_translate(node, r*torch.cos(half_t))
+        q_delta = quat_between_vectors(_unit_vec(0, r), _unit_vec(2, r))
         rot, trans = _transform_local_frame(node, local_offset=mid, q_delta=q_delta)
-        return _make_node(node, sdCappedCylinder, [r_cyl, h_cyl], new_inf, rot, trans)
-    # review: at theta == pi this builds a full-circle cylinder around the ring center for a semicircle, a discontinuous jump from the theta < pi branch
+        return _make_node(node, sdCappedCylinder, [r_cyl, h_cyl], inf, rot, trans)
     else:
         # Bounding cylinder (axis already Z)
-        r_cyl = r + 0.5 * inf
-        h_cyl = 0.5 * inf
-        new_inf = 0.5 * inf
-        return _make_node(node, sdCappedCylinder, [r_cyl, h_cyl], new_inf)
+        inf, h_cyl = _biased_inflate_pad(node.inflate)
+        r_cyl = r + inf
+        return _make_node(node, sdCappedCylinder, [r_cyl, h_cyl], inf)
 
 def segment_to_cylinder(node: SDFNode) -> SDFNode:
     # Segment along +Y from 0 to h -> Cylinder along Z from -h/2 to +h/2
     h_seg = node.params[:, 0].abs()
-    inf = node.inflate.abs()
+    inf, r_cyl = _biased_inflate_pad(node.inflate)
     h_cyl = 0.5 * h_seg
-    r_cyl = 0.5 * inf
-    new_inf = 0.5 * inf
 
-    mid = torch.zeros_like(node.translation)
-    mid[..., 1:2] = h_cyl.reshape(1, 1, 1)
-    y_axis = torch.tensor([[[0.0, 1.0, 0.0]]], dtype=h_seg.dtype, device=h_seg.device)
-    z_axis = torch.tensor([[[0.0, 0.0, 1.0]]], dtype=h_seg.dtype, device=h_seg.device)
-    q_delta = quat_between_vectors(y_axis, z_axis)
+    mid = _vertical_translate(node, h_cyl)
+    q_delta = quat_between_vectors(_unit_vec(1, h_cyl), _unit_vec(2, h_cyl))
     rot, trans = _transform_local_frame(node, local_offset=mid, q_delta=q_delta)
-    return _make_node(node, sdCappedCylinder, [r_cyl, h_cyl], new_inf, rot, trans)
+    return _make_node(node, sdCappedCylinder, [r_cyl, h_cyl], inf, rot, trans)
 
 def cone_to_cylinder(node: SDFNode) -> SDFNode:
     h = node.params[:, 0].abs()
@@ -371,11 +315,8 @@ def cone_to_cylinder(node: SDFNode) -> SDFNode:
     return _make_node(node, sdCappedCylinder, [r_avg, h], node.inflate.abs())
 
 def point_to_cylinder(node: SDFNode) -> SDFNode:
-    inf = node.inflate.abs()
-    r = 0.5 * inf
-    h = 0.5 * inf
-    new_inf = 0.5 * inf
-    return _make_node(node, sdCappedCylinder, [r, h], new_inf)
+    inf, pad = _biased_inflate_pad(node.inflate)
+    return _make_node(node, sdCappedCylinder, [pad, pad], inf)
 
 
 # =====================================================================
@@ -409,12 +350,11 @@ def point_to_cone(node: SDFNode) -> SDFNode:
 # =====================================================================
 
 def box_to_point(node: SDFNode) -> SDFNode:
-    # review: radius = mean *full* dimension + inflate, about 2x the mean half-extent, so the sphere is usually much bigger than the source (same in cylinder_to_point)
-    # Center point; inflate = avg size + inflate (full size = 2 * half-extent)
+    # Center point; inflate = avg size + inflate
     dims = node.params[:, :3].abs()
-    avg_size = (2.0 * dims).mean(dim=1)
-    new_inf = avg_size + node.inflate.abs()
-    return _make_node(node, sdPoint, [], new_inf)
+    avg_size = dims.mean(dim=1)
+    inf = avg_size + node.inflate.abs()
+    return _make_node(node, sdPoint, [], inf)
 
 def ring_segment_to_point(node: SDFNode) -> SDFNode:
     # Center of mass of uniform circular arc of angle theta, radius r:
@@ -425,16 +365,14 @@ def ring_segment_to_point(node: SDFNode) -> SDFNode:
     sinc = torch.where(half_t > 1e-5, torch.sin(half_t) / half_t.clamp_min(1e-5), torch.ones_like(half_t))
     y_cm = r * sinc
 
-    offset = torch.zeros_like(node.translation)
-    offset[..., 1:2] = y_cm.reshape(1, 1, 1)
+    offset = _vertical_translate(node, y_cm)
     rot, trans = _transform_local_frame(node, local_offset=offset)
     return _make_node(node, sdPoint, [], node.inflate.abs(), rot, trans)
 
 def segment_to_point(node: SDFNode) -> SDFNode:
     # Center of mass at (0, h/2, 0); same inflate
     h = node.params[:, 0].abs()
-    offset = torch.zeros_like(node.translation)
-    offset[..., 1:2] = (0.5 * h).reshape(1, 1, 1)
+    offset = _vertical_translate(node, 0.5*h)
     rot, trans = _transform_local_frame(node, local_offset=offset)
     return _make_node(node, sdPoint, [], node.inflate.abs(), rot, trans)
 
@@ -442,9 +380,9 @@ def cylinder_to_point(node: SDFNode) -> SDFNode:
     # See box: avg size + inflate (full dims: 2*r, 2*r, 2*h)
     r = node.params[:, 0].abs()
     h = node.params[:, 1].abs()
-    avg_size = (2.0 * r + 2.0 * r + 2.0 * h) / 3.0
-    new_inf = avg_size + node.inflate.abs()
-    return _make_node(node, sdPoint, [], new_inf)
+    avg_size = (2.0*r + h)/3.0
+    inf = avg_size + node.inflate.abs()
+    return _make_node(node, sdPoint, [], inf)
 
 def cone_to_point(node: SDFNode) -> SDFNode:
     # See cylinder
@@ -458,29 +396,21 @@ def cone_to_point(node: SDFNode) -> SDFNode:
 def box_to_segment(node: SDFNode) -> SDFNode:
     # l = longest dim; inflate = 1/2 shortest dim + inflate
     dims = node.params[:, :3].abs().reshape(1, 3)  # half-extents
-    inf = node.inflate.abs().reshape(1, 1)
 
     long_idx = torch.argmax(dims, dim=-1).item()
     short_idx = torch.argmin(dims, dim=-1).item()
 
     # Full longest dim = 2 * half_long; 1/2 shortest dim = half_short
     l_seg = 2.0 * dims[:, long_idx:long_idx+1]
-    new_inf = dims[:, short_idx:short_idx+1] + inf
+    inf = dims[:, short_idx:short_idx+1] + node.inflate.abs().reshape(1, 1)
 
     # Rotate longest axis to +Y, then shift origin to start of segment (0, -l_seg/2, 0)
     src_axis = torch.zeros((1, 1, 3), dtype=dims.dtype, device=dims.device)
     src_axis[0, 0, long_idx] = 1.0
-    y_axis = torch.tensor([[[0.0, 1.0, 0.0]]], dtype=dims.dtype, device=dims.device)
-    q_delta = quat_between_vectors(src_axis, y_axis)
-    rot, trans = _transform_local_frame(node, q_delta=q_delta)
-
-    start_offset = torch.zeros_like(trans)
-    start_offset[..., 1:2] = (-0.5 * l_seg).reshape(1, 1, 1)
-    rot, trans = _transform_local_frame(
-        replace(node, rotation=rot, translation=trans),
-        local_offset=start_offset,
-    )
-    return _make_node(node, sdSegment, [l_seg], new_inf, rot, trans)
+    q_delta = quat_between_vectors(src_axis, _unit_vec(1, dims))
+    start_offset = _vertical_translate(node, -0.5 * l_seg)
+    rot, trans = _transform_local_frame(node, q_delta=q_delta, post_offset=start_offset)
+    return _make_node(node, sdSegment, [l_seg], inf, rot, trans)
 
 def ring_segment_to_segment(node: SDFNode) -> SDFNode:
     # Segment between endpoints with same inflate
@@ -491,12 +421,9 @@ def ring_segment_to_segment(node: SDFNode) -> SDFNode:
     l_seg = 2.0 * r * torch.sin(half_t)
 
     # Start at p1, align +X (p2 - p1 direction) to +Y
-    p1 = torch.zeros_like(node.translation)
+    p1 = _vertical_translate(node, r*torch.cos(half_t))
     p1[..., 0:1] = (-0.5 * l_seg).reshape(1, 1, 1)
-    p1[..., 1:2] = (r * torch.cos(half_t)).reshape(1, 1, 1)
-    x_axis = torch.tensor([[[1.0, 0.0, 0.0]]], dtype=r.dtype, device=r.device)
-    y_axis = torch.tensor([[[0.0, 1.0, 0.0]]], dtype=r.dtype, device=r.device)
-    q_delta = quat_between_vectors(x_axis, y_axis)
+    q_delta = quat_between_vectors(_unit_vec(0, r), _unit_vec(1, r))
     rot, trans = _transform_local_frame(node, local_offset=p1, q_delta=q_delta)
     return _make_node(node, sdSegment, [l_seg], node.inflate.abs(), rot, trans)
 
@@ -507,25 +434,16 @@ def cylinder_to_segment(node: SDFNode) -> SDFNode:
     # so spine half-length is max(h + inf - R_cap, 0) = max(h - r, 0).
     r = node.params[:, 0].abs()
     h = node.params[:, 1].abs()
-    inf = node.inflate.abs()
 
-    new_inf = r + inf
+    inf = r + node.inflate.abs()
     half_spine = (h - r).clamp_min(0.0)
     l_seg = 2.0 * half_spine
 
     # Rotate Z to +Y, shift origin to -half_spine along +Y
-    z_axis = torch.tensor([[[0.0, 0.0, 1.0]]], dtype=r.dtype, device=r.device)
-    y_axis = torch.tensor([[[0.0, 1.0, 0.0]]], dtype=r.dtype, device=r.device)
-    q_delta = quat_between_vectors(z_axis, y_axis)
-    rot, trans = _transform_local_frame(node, q_delta=q_delta)
-
-    start_offset = torch.zeros_like(trans)
-    start_offset[..., 1:2] = (-half_spine).reshape(1, 1, 1)
-    rot, trans = _transform_local_frame(
-        replace(node, rotation=rot, translation=trans),
-        local_offset=start_offset,
-    )
-    return _make_node(node, sdSegment, [l_seg], new_inf, rot, trans)
+    q_delta = quat_between_vectors(_unit_vec(2, h), _unit_vec(1, h))
+    start_offset = _vertical_translate(node, -half_spine)
+    rot, trans = _transform_local_frame(node, q_delta=q_delta, post_offset=start_offset)
+    return _make_node(node, sdSegment, [l_seg], inf, rot, trans)
 
 def cone_to_segment(node: SDFNode) -> SDFNode:
     # Bounding capsule along cone Z axis:
@@ -534,36 +452,24 @@ def cone_to_segment(node: SDFNode) -> SDFNode:
     h = node.params[:, 0].abs()
     r1 = node.params[:, 1].abs()
     r2 = node.params[:, 2].abs()
-    inf = node.inflate.abs()
 
     r_max = torch.maximum(r1, r2)
-    new_inf = r_max + inf
+    inf = r_max + node.inflate.abs()
     z_min = (-h + r_max).clamp(max=0.0)
     z_max = (h - r_max).clamp(min=0.0)
     l_seg = (z_max - z_min).clamp_min(0.0)
 
-    z_axis = torch.tensor([[[0.0, 0.0, 1.0]]], dtype=h.dtype, device=h.device)
-    y_axis = torch.tensor([[[0.0, 1.0, 0.0]]], dtype=h.dtype, device=h.device)
-    q_delta = quat_between_vectors(z_axis, y_axis)
-    rot, trans = _transform_local_frame(node, q_delta=q_delta)
-
-    start_offset = torch.zeros_like(trans)
-    start_offset[..., 1:2] = z_min.reshape(1, 1, 1)
-    rot, trans = _transform_local_frame(
-        replace(node, rotation=rot, translation=trans),
-        local_offset=start_offset,
-    )
-    return _make_node(node, sdSegment, [l_seg], new_inf, rot, trans)
+    q_delta = quat_between_vectors(_unit_vec(2, h), _unit_vec(1, h))
+    start_offset = _vertical_translate(node, z_min)
+    rot, trans = _transform_local_frame(node, q_delta=q_delta, post_offset=start_offset)
+    return _make_node(node, sdSegment, [l_seg], inf, rot, trans)
 
 def point_to_segment(node: SDFNode) -> SDFNode:
-    inf = node.inflate.abs()
-    l_seg = 0.5 * inf
-    new_inf = 0.5 * inf
+    inf, l_seg = _biased_inflate_pad(node.inflate)
     # Center segment around original point
-    start_offset = torch.zeros_like(node.translation)
-    start_offset[..., 1:2] = (-0.5 * l_seg).reshape(1, 1, 1)
+    start_offset = _vertical_translate(node, -0.5*l_seg)
     rot, trans = _transform_local_frame(node, local_offset=start_offset)
-    return _make_node(node, sdSegment, [l_seg], new_inf, rot, trans)
+    return _make_node(node, sdSegment, [l_seg], inf, rot, trans)
 
 
 # =====================================================================

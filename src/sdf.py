@@ -2,44 +2,11 @@
 
 from collections.abc import Callable
 import torch
+import inspect
 
 from utils import norm, norm2, dot, cat
 
 SdfType = Callable[..., torch.Tensor]
-
-# review: unused: nothing calls estimateNormal (normals come from autograd in Population.evaluate)
-def estimateNormal(sdf: Callable[[torch.Tensor], torch.Tensor], p: torch.Tensor, eps: float = 1e-5):
-    """Estimates the normal of a scalar field
-
-    Args:
-        sdf (Callable[[torch.Tensor], torch.Tensor]): (B, V, 3) -> (B, V)
-        p (torch.Tensor): (B, V, 3)
-        eps (float, optional): measurment step. Defaults to 1e-5.
-
-    Returns:
-        torch.Tensor: (B, V, 3) normals (unit length)
-    """
-    B, V, _ = p.shape
-    
-    offsets = torch.tensor([
-        [ eps, 0.0, 0.0],
-        [-eps, 0.0, 0.0],
-        [0.0,  eps, 0.0],
-        [0.0, -eps, 0.0],
-        [0.0, 0.0,  eps],
-        [0.0, 0.0, -eps],
-    ], device=p.device, dtype=p.dtype) # (6, 3)
-    
-    # (B, 6, V, 3) -> (B, 6 * V, 3)
-    pts = (p[:, None, :, :] + offsets[None, :, None, :]).reshape(B, 6 * V, 3)
-
-    # (B, 6 * V) -> (B, 6, V)
-    vals = sdf(pts).view(B, 6, V)
-
-    # Central differences: (+offset) - (-offset) -> (B, 3, V) -> (B, V, 3)
-    grad = (vals[:, 0::2] - vals[:, 1::2]).transpose(1, 2)
-
-    return grad / norm(grad)
 
 
 def sdPoint(p: torch.Tensor):
@@ -83,8 +50,7 @@ def sdRingSegment(p: torch.Tensor, theta: torch.Tensor, r: torch.Tensor):
     px = torch.abs(p[:,:,0:1])
     py = p[:,:,1:2]
     
-    # review: theta is clipped to pi, so a ring segment is at most a semicircle; some sdf_mappings comments/code assume a full ring or theta > 180 deg
-    half_theta = torch.clip(torch.abs(theta), max=torch.pi)/2
+    half_theta = torch.clip(torch.abs(theta), max=2.0*torch.pi)/2
     c = torch.cos(half_theta)
     s = torch.sin(half_theta)
     k = torch.where(px*c > py*s, px*s + py*c, norm(p[:,:,:2]))
@@ -119,9 +85,18 @@ def sdCappedCone(p: torch.Tensor, h: torch.Tensor, r1: torch.Tensor, r2: torch.T
     q = cat(norm(p[:,:,:2]), p[:,:,2:])
     k1 = cat(r2a, ha)
     k2 = cat(r2a-r1a, 2.0*ha)
-    # review: builtin abs() here while the rest of the file uses torch.abs
-    ca = cat(q[:,:,0:1] - torch.minimum(q[:,:,0:1], torch.where(q[:,:,1:2] < 0.0, r1a, r2a)), abs(q[:,:,1:2]) - ha)
+    ca = cat(q[:,:,0:1] - torch.minimum(q[:,:,0:1], torch.where(q[:,:,1:2] < 0.0, r1a, r2a)), torch.abs(q[:,:,1:2]) - ha)
     cb = q - k1 + k2*torch.clip(dot(k1-q, k2)/norm2(k2), 0, 1)
     s = torch.where((cb[:,:,0:1] < 0) & (ca[:,:,1:2] < 0), -1, 1)
     res = s*torch.sqrt(torch.minimum(norm2(ca), norm2(cb)))
     return res.squeeze(-1)
+
+
+SDF_FUNCS: list[tuple[SdfType, int, str]] = [(func, len(inspect.signature(func).parameters) - 1, shorthand) for func, shorthand in [
+    (sdBox, "box"),
+    (sdRingSegment, "arc"),
+    (sdSegment, "segment"),
+    (sdCappedCylinder, "cylinder"),
+    (sdCappedCone, "capped_cone"),
+    (sdPoint, "point")
+]]

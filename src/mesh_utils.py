@@ -22,7 +22,7 @@ def remove_double_sided(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return mesh
 
 def reconstruct_sdf(sdf: SDF, lower: Sequence[float], upper: Sequence[float], grid_resolution: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Reconstructs a mesh from an SDF
+    """Reconstructs a mesh from an SDF. Cuda is required for this function due to isoext.
 
     Args:
         sdf (SDF): A function implementing isoext.sdf.SDFProtocol
@@ -33,7 +33,6 @@ def reconstruct_sdf(sdf: SDF, lower: Sequence[float], upper: Sequence[float], gr
     Returns:
         (vertices: (N, 3), faces: (M, 3)): Reconstructed mesh
     """
-    # review: hardcoded cuda ignores cfg.setup.device and the sdf's device, so device: cpu breaks here
     device = torch.device('cuda')
     dtype = torch.float32
     sdf_ix = sdf.to(device, dtype)
@@ -47,11 +46,12 @@ def reconstruct_sdf(sdf: SDF, lower: Sequence[float], upper: Sequence[float], gr
     
     intersection.set_normals(ix.sdf.get_sdf_normal(sdf_ix, points))
     
-    return ix.dual_contouring(grid, intersection=intersection, clamp=False)
+    verts, faces = ix.dual_contouring(grid, intersection=intersection, clamp=False)
+    
+    return (verts.to(sdf.color), faces.to(sdf.color))
 
 
-# review: tri_normals is required, so metrics.py builds dummy zero normals twice just to call this; make it optional. Docstring also leaves out num_samples
-def resample_mesh(tris: torch.Tensor, tri_normals: torch.Tensor, num_samples: int):
+def resample_mesh(tris: torch.Tensor, tri_normals: torch.Tensor | None, num_samples: int):
     """Resamples points on the mesh surface uniformly by area
 
     Args:
@@ -71,7 +71,10 @@ def resample_mesh(tris: torch.Tensor, tri_normals: torch.Tensor, num_samples: in
     r2 = torch.rand((num_samples, 1), device=tris.device, dtype=tris.dtype)
     points: torch.Tensor = v0[idx] + r1*(1.0 - r2)*e1[idx] + (r1*r2)*e2[idx]
 
-    return points, tri_normals[idx]
+    if tri_normals is None:
+        return points, None
+    else:
+        return points, tri_normals[idx]
 
 def resample_mesh_edges(
     tris: torch.Tensor,

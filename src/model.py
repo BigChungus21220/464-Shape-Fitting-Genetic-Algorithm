@@ -1,41 +1,32 @@
 # crossover / mutation operators, gene definitions
 
+import math
 from dataclasses import dataclass
 from collections.abc import Callable
 from typing import cast, Any, Self
 import torch
-import inspect
 import torch.nn.functional as F
 import isoext as ix
 
 from config import cfg
-from sdf import sdUnion, sdBox, sdRingSegment, sdSegment, sdCappedCylinder, sdCappedCone, sdPoint, SdfType
+from sdf import sdUnion, sdBox, SdfType, SDF_FUNCS
 from utils import quat_random, quat_multiply, quat_apply, quat_from_matrix, unique_indices, charbonnier_loss
 
 # functions taking a (B, V, 3) tensor of sample points, and n_params (B, 1, 1) tensors of input params returning a (B, V) tensor
 # function, n_params pairs
-SDF_FUNCS: list[tuple[SdfType, int]] = [(func, len(inspect.signature(func).parameters) - 1) for func in [
-    sdBox,
-    sdRingSegment,
-    sdSegment,
-    sdCappedCylinder,
-    sdCappedCone,
-    sdPoint
-]]
-MAX_PARAMS = max(n for _, n in SDF_FUNCS)
-BOX_ID = next(i for i, (func, _) in enumerate(SDF_FUNCS) if func is sdBox)
+FUNC_INDEX_MAP: dict[SdfType, int] = {func: i for i, (func, _, _) in enumerate(SDF_FUNCS)}
+MAX_PARAMS = max(n for _, n, _ in SDF_FUNCS)
+BOX_ID = FUNC_INDEX_MAP[sdBox]
 COLOR_DIM = 8
-# review: has no effect: _mutate_colors normalizes the noise to unit length, so this std is irrelevant. Logic bug: each step (1.0) exceeds species_thresh (0.7), so every mutated individual becomes its own species (measured on dog: ~100 color steps/gen, 100-130 singleton species/gen), and fitness_sharing then divides by 1, boosting every fresh mutant. The intended step was probably COLOR_MUT
-COLOR_MUT = 0.01
+COLOR_STEP = 0.01
 GRAD_DESC_FIELDS = ("rotations", "translations", "inflates", "smoothings", "params")
 # every tensor indexed by node (N, ...)
-PER_NODE_FIELDS = ("func_ids", "ids", "signs", *GRAD_DESC_FIELDS)
+PER_NODE_FIELDS = ("func_ids", "signs", *GRAD_DESC_FIELDS)
 
 
 @dataclass
 class SDFNode(ix.sdf.SDFProtocol):
     func: SdfType
-    id: torch.Tensor # (1,)
     rotation: torch.Tensor # (1, 1, 4)
     translation: torch.Tensor # (1, 1, 3)
     inflate: torch.Tensor # (1, 1)
@@ -47,13 +38,11 @@ class SDFNode(ix.sdf.SDFProtocol):
         transformed = quat_apply(self.rotation, p) - self.translation
         return (self.func(transformed, *self.params.unbind(1)) - self.inflate.abs())
     
-    # review: device/dtype parsing is copied in SDF.to; extract a helper
     def to(self, to: torch.device | torch.dtype | None, other: torch.device | torch.dtype | None = None):
         device = to if isinstance(to, torch.device) else (other if isinstance(other, torch.device) or other is None else None)
         dtype = to if isinstance(to, torch.dtype) else (other if isinstance(other, torch.dtype) or other is None else None)
         return SDFNode(
             self.func,
-            self.id.to(device=device, dtype=dtype),
             self.rotation.to(device=device, dtype=dtype),
             self.translation.to(device=device, dtype=dtype),
             self.inflate.to(device=device, dtype=dtype),
@@ -75,7 +64,6 @@ class SDFNode(ix.sdf.SDFProtocol):
         func_name = self.func.__name__
         return {
             "type": func_name,
-            "id": self.id.tolist(),
             "rotation": self.rotation.tolist(),
             "translation": self.translation.tolist(),
             "inflate": self.inflate.tolist(),
@@ -85,22 +73,21 @@ class SDFNode(ix.sdf.SDFProtocol):
         }
     
     @classmethod
-    def deserialize(cls, dict: dict[str, Any], device: torch.device | str, dtype: torch.dtype):
-        # review: n_params is unused, `dict` shadows the builtin, and the nested same-quote f-string below needs Python 3.12+
-        func = next((func for func, n_params in SDF_FUNCS if func.__name__ == dict["type"]), None)
+    def deserialize(cls, obj: dict[str, Any], device: torch.device | str, dtype: torch.dtype):
+        func = next((func for func, _, _ in SDF_FUNCS if func.__name__ == obj["type"]), None)
         if func is None:
-            raise ValueError(f"No function matching type '{dict["type"]}'")
+            raise ValueError(f"No function matching type '{obj['type']}'")
         dev = torch.device(device)
         
-        id = torch.tensor(dict["id"], device=dev, dtype=dtype)
-        rotation = torch.tensor(dict["rotation"], device=dev, dtype=dtype)
-        translation = torch.tensor(dict["translation"], device=dev, dtype=dtype)
-        inflate = torch.tensor(dict["inflate"], device=dev, dtype=dtype)
-        smoothing = torch.tensor(dict["smoothing"], device=dev, dtype=dtype)
-        sign = torch.tensor(dict["sign"], device=dev, dtype=dtype)
-        params = torch.tensor(dict["params"], device=dev, dtype=dtype)
+        id = torch.tensor(obj["id"], device=dev, dtype=dtype)
+        rotation = torch.tensor(obj["rotation"], device=dev, dtype=dtype)
+        translation = torch.tensor(obj["translation"], device=dev, dtype=dtype)
+        inflate = torch.tensor(obj["inflate"], device=dev, dtype=dtype)
+        smoothing = torch.tensor(obj["smoothing"], device=dev, dtype=dtype)
+        sign = torch.tensor(obj["sign"], device=dev, dtype=dtype)
+        params = torch.tensor(obj["params"], device=dev, dtype=dtype)
         
-        return cls(func, id, rotation, translation, inflate, smoothing, sign, params)
+        return cls(func, rotation, translation, inflate, smoothing, sign, params)
         
 
 @dataclass
@@ -139,17 +126,14 @@ class SDF(ix.sdf.SDFProtocol):
     @classmethod
     def deserialize(cls, dict: dict[str, Any], device: torch.device | str, dtype: torch.dtype):
         """Converts from a json object to an SDF"""
-        # review: dev is only used for color; SDFNode.deserialize gets the raw `device` and converts it again
         dev = torch.device(device)
         return cls(
-            [SDFNode.deserialize(node_dict, device, dtype) for node_dict in dict["nodes"]],
+            [SDFNode.deserialize(node_dict, dev, dtype) for node_dict in dict["nodes"]],
             torch.tensor(dict["color"], device=dev, dtype=dtype)
         )
 
 
 
-# review: stray or stale comment, means nothing here
-# ^ does that, but more and harder
 class Population:
     # P: population size
     # N: population node count
@@ -159,14 +143,14 @@ class Population:
     
     device: torch.device
     dtype: torch.dtype
+    extent: float
     
     population: list[torch.Tensor] # [P,] arr of tensor, node indices
     node_counts: torch.Tensor # (P,) int, node count of each individual
     node_to_indiv: torch.Tensor # (N,) int, map back to population from nodes
-    colors: torch.Tensor # (P, C) float, individual "colors", tracks speciation
+    colors: torch.Tensor # (P, C) float, individual "colors", unit length, tracks speciation
 
     func_ids: torch.Tensor # (N,) int, function id for each node
-    ids: torch.Tensor # (N,) float, node ids, tracks unique genes
     rotations: torch.Tensor # (N, 1, 4) float, quaternion rotation applied to input points
     translations: torch.Tensor # (N, 1, 3) float, offset applied to input points
     inflates: torch.Tensor # (N, 1) float, offset applied to the zero of the sdf
@@ -182,15 +166,13 @@ class Population:
         """Main training loop
 
         Args:
-            verts (torch.Tensor): Target model to match (1, V, 3)
-            # review: copied docstring: normals are target normals, not 'Target model to match'. Arg order also differs from the signature
-            normals (torch.Tensor): Target model to match (1, V, 3)
+            verts (torch.Tensor): Target model to match (1, V, 3)            
             callback (Callable[...]): Callback function
+            normals (torch.Tensor | None): Target normals to match (1, V, 3)
         """
         
         P = len(self.population)
         
-        # review: species_labels and species_reps get overwritten by update_species before they are used; only species_colors needs initializing
         species_labels = torch.arange(P, device=self.device, dtype=torch.int64) # (P,) species index for each individual
         species_colors = self.colors.clone() # (S, C), species color per species, sorted by fitness of best member
         species_reps = species_labels.clone() # (S,) population index of best member of each species
@@ -204,7 +186,7 @@ class Population:
                 if cfg.loss.normal_weight > 0:
                     loss = self.evaluate(verts, batches, normals).clamp_max(1e20)
                 else:
-                    loss = self.evaluate(verts, batches, deduplicate=True).clamp_max(1e20)
+                    loss = self.evaluate(verts, batches).clamp_max(1e20)
             
             # ranking based fitness
             order = torch.argsort(loss, descending=False, stable=True)
@@ -222,8 +204,7 @@ class Population:
                 species_counts, 
                 loss[species_reps[:cfg.report.summary_count]], 
                 species_colors[:cfg.report.summary_count, :3].clip(0.0, 1.0), 
-                # review: comprehension reuses `i`, the name of the generation loop variable (confusing)
-                [self.get_individual(i) for i in species_reps[:cfg.report.summary_count]]
+                [self.get_individual(j) for j in species_reps[:cfg.report.summary_count]]
             )
             
             # strategy to preserve diversity
@@ -233,11 +214,12 @@ class Population:
             keep = species_reps[:cfg.train.keep_best]
             self.crossover(fitness, keep)
             # kept individuals are placed at population[:|keep|]
-            # review: mutate takes a keep tensor but only uses keep.numel() and assumes kept indivs sit at population[:K]; mutate_structure takes keep_count:int. Inconsistent API
-            self.mutate(keep=torch.arange(keep.numel()))
-            # review: cfg.train.get('targeted') here vs attribute access cfg.train.refine above; inconsistent
-            if cfg.train.get("targeted"):
+            self.mutate(keep_count=keep.numel())
+            if cfg.train.targeted:
                 self.mutate_structure(verts, normals, keep_count=keep.numel())
+                
+            # todo: enforce that first nodes have positive sign
+            # todo: evaluate if theres a better way to handle population updates, rather than crossovers and mutation each shuffling stuff around individually
     
     
     def update_species(self, fitness_order: torch.Tensor, colors: torch.Tensor):
@@ -286,33 +268,40 @@ class Population:
         return colors, labels, reps, counts
     
     
-    # review: duplicates get_node; could be SDF([self.get_node(n) for n in self.population[idx]], self.colors[idx])
     def get_individual(self, idx: int | torch.Tensor):
         """Returns an individual sdf"""
-        nodes = []
-        for node in self.population[idx]:
-            func, n_params = SDF_FUNCS[self.func_ids[node]]
-            node_slice = slice(node, node+1)
-            nodes.append(SDFNode(
-                func, 
-                self.ids[node_slice], 
-                self.rotations[node_slice], 
-                self.translations[node_slice], 
-                self.inflates[node_slice], 
-                self.smoothings[node_slice], 
-                self.signs[node_slice],
-                self.params[node_slice, :n_params]
-            ))
+
+        return SDF([self.get_node(n) for n in self.population[idx]], self.colors[idx])
         
-        return SDF(nodes, self.colors[idx])
+        
+    def get_node(self, idx: int | torch.Tensor):
+        node_slice = slice(idx, idx+1)
+        func, n_params, _ = SDF_FUNCS[self.func_ids[idx]]
+        return SDFNode(
+            func, 
+            self.rotations[node_slice], 
+            self.translations[node_slice], 
+            self.inflates[node_slice], 
+            self.smoothings[node_slice], 
+            self.signs[node_slice],
+            self.params[node_slice, :n_params]
+        )
         
     
+    def set_node(self, idx: int | torch.Tensor, node: SDFNode):
+        node_slice = slice(idx, idx+1)
+        func_id = FUNC_INDEX_MAP[node.func]
+        _, n_params, _ = SDF_FUNCS[func_id]
+        self.func_ids[idx] = func_id
+        self.rotations[node_slice] = node.rotation
+        self.translations[node_slice] = node.translation
+        self.inflates[node_slice] = node.inflate
+        self.smoothings[node_slice] = node.smoothing
+        self.signs[node_slice] = node.sign
+        self.params[node_slice, :n_params] = node.params
+
+    
     def __init__(self, 
-            std: float,
-            p_add: float, 
-            min_nodes: int, 
-            max_nodes: int, 
-            func_weights: list[float], 
             extent: float,
             device: torch.device, 
             dtype: torch.dtype
@@ -321,12 +310,11 @@ class Population:
         self.dtype = dtype
         self.device = device
         self.extent = extent # largest half-width of the target, sets the scale of inserted nodes
-        weights = torch.tensor(func_weights, device=self.device, dtype=dtype)
+        weights = torch.tensor(cfg.init.func_weights, device=self.device, dtype=dtype)
         self.func_weights = weights
         
         # figure out how many nodes each individual has
-        # review: mixes passed-in args (std, p_add, min/max_nodes, ...) with direct cfg reads (train.pop_size, init.do_smoothing); pick one
-        self.node_counts = torch.randint(min_nodes, max_nodes + 1, (cfg.train.pop_size,), device=self.device, dtype=torch.int64)
+        self.node_counts = torch.randint(cfg.init.min_nodes, cfg.init.max_nodes + 1, (cfg.train.pop_size,), device=self.device, dtype=torch.int64)
         counts_cpu = self.node_counts.tolist()
         self.node_to_indiv = torch.repeat_interleave(
             torch.arange(cfg.train.pop_size, device=self.device, dtype=torch.int64),
@@ -335,29 +323,27 @@ class Population:
         N = self.node_to_indiv.shape[0]
         
         self.population = list(torch.split(torch.arange(N, device=self.device), counts_cpu))
-        self.colors = torch.randn((cfg.train.pop_size, COLOR_DIM), device=self.device, dtype=self.dtype)
+        self.colors = F.normalize(torch.normal(0.0, 1.0, (cfg.train.pop_size, COLOR_DIM), device=self.device, dtype=self.dtype), p=2, dim=-1)
         
         # generate per node stuff
+        mut_std = cfg.init.std*self.extent
         self.func_ids = torch.multinomial(weights, N, replacement=True)
-        self.ids = torch.rand((N,), device=self.device, dtype=self.dtype)
         self.rotations = quat_random(N, torch.pi, device=self.device, dtype=self.dtype)
-        self.translations = torch.normal(0.0, std, (N, 1, 3), device=self.device, dtype=self.dtype)
-        self.inflates = torch.normal(0.0, std, (N, 1),device=self.device, dtype=self.dtype)
+        self.translations = torch.normal(0.0, mut_std, (N, 1, 3), device=self.device, dtype=self.dtype)
+        self.inflates = torch.normal(0.0, mut_std, (N, 1),device=self.device, dtype=self.dtype)
         if cfg.init.do_smoothing:
-            self.smoothings = torch.normal(0.0, std,(N, 1), device=self.device, dtype=self.dtype)
+            self.smoothings = torch.normal(0.0, mut_std,(N, 1), device=self.device, dtype=self.dtype)
         else:
             self.smoothings = torch.full((N, 1), 0.0, device=self.device, dtype=self.dtype)
-        # review: torch.rand has no device, so it is built on CPU then moved. Also the first node's sign is ignored since 3da75df, so its random sign does nothing
-        self.signs = torch.where(torch.rand((N, 1)) < p_add, 1.0, -1.0).to(self.dtype).to(self.device)
-        self.params = torch.normal(0.0, std, (N, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
+        self.signs = torch.where(torch.rand((N, 1), device=self.device, dtype=self.dtype) < cfg.init.p_add, 1.0, -1.0)
+        self.params = torch.normal(0.0, mut_std, (N, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
 
 
     def _fold_batch(
         self,
         indiv_idx: torch.Tensor,
         verts: torch.Tensor,
-        per_indiv_verts: bool = False,
-        deduplicate: bool = False,
+        per_indiv_verts: bool = False
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Evaluates the sdf of each individual in a batch at verts.
@@ -366,13 +352,10 @@ class Population:
             indiv_idx (torch.Tensor): (B,) population indices of the batch
             verts (torch.Tensor): (1, V, 3) shared points, or (B, V, 3) per individual if `per_indiv_verts`
             per_indiv_verts (bool): whether each individual gets its own copy of the points
-            deduplicate (bool): evaluate nodes with shared ids once (not with `per_indiv_verts`)
 
         Returns:
             indiv_sdfs (B, V), bnodes (K,) batch node -> N, bcounts (B,), boffsets (B,) individual -> batch node
         """
-        if per_indiv_verts and deduplicate:
-            raise ValueError("deduplicate is not supported with per_indiv_verts.")
 
         V = verts.shape[1]
         indivs = [self.population[i] for i in indiv_idx.tolist()]  # B -> (I -> N)
@@ -382,35 +365,28 @@ class Population:
         boffsets = torch.cumsum(F.pad(bcounts[:-1], (1, 0)), dim=0)  # B -> K
         max_bcount = cast(int, bcounts.max().item())
 
-        if deduplicate:
-            unique_to_bnodes, bnodes_to_unique = unique_indices(self.ids[bnodes])  # U -> K, K -> U
-            unique_to_nodes = bnodes[unique_to_bnodes]  # U -> N
-        else:
-            bnodes_to_unique = None
-            unique_to_nodes = bnodes  # U == K
-
-        U = unique_to_nodes.numel()
-        func_ids = self.func_ids[unique_to_nodes]  # (U,)
+        U = bnodes.numel()
+        func_ids = self.func_ids[bnodes]  # (U,)
 
         node_verts = verts.repeat_interleave(bcounts, dim=0) if per_indiv_verts else verts  # (K, V, 3) or (1, V, 3)
 
-        transformed = quat_apply(self.rotations[unique_to_nodes], node_verts) - self.translations[unique_to_nodes]  # (U, V, 3)
+        transformed = quat_apply(self.rotations[bnodes], node_verts) - self.translations[bnodes]  # (U, V, 3)
 
         node_sdfs = torch.empty((U, V), device=self.device, dtype=self.dtype)  # (U, V)
-        for f_id, (func, n_params) in enumerate(SDF_FUNCS):
+        for f_id, (func, n_params, _) in enumerate(SDF_FUNCS):
             local_idx = (func_ids == f_id).nonzero(as_tuple=True)[0]  # H -> U
             if local_idx.numel() == 0:
                 continue
 
-            node_idx = unique_to_nodes[local_idx]  # H -> N
+            node_idx = bnodes[local_idx]  # H -> N
             params = self.params[node_idx, :n_params].unbind(1)  # n_params x (H, 1, 1)
             samples = transformed[local_idx]  # (H, V, 3)
             node_sdfs[local_idx] = func(samples, *params)  # (H, V)
 
-        inflated_sdfs = node_sdfs - self.inflates[unique_to_nodes].abs()
+        inflated_sdfs = node_sdfs - self.inflates[bnodes].abs()
 
         # step over all indiv nodes at once
-        first_idx = bnodes_to_unique[boffsets] if bnodes_to_unique is not None else boffsets
+        first_idx = boffsets
         indiv_sdfs = inflated_sdfs[first_idx]  # (B, V)
 
         for i in range(1, max_bcount):
@@ -419,7 +395,7 @@ class Population:
             node_idx = bnodes[step_offsets]  # R -> N
             s = self.signs[node_idx]
             k = self.smoothings[node_idx]
-            sdf_idx = bnodes_to_unique[step_offsets] if bnodes_to_unique is not None else step_offsets
+            sdf_idx = step_offsets
             sdf = inflated_sdfs[sdf_idx]  # (R, V)
 
             updated = s * sdUnion(s * indiv_sdfs[valid_idx], sdf, k)
@@ -433,16 +409,13 @@ class Population:
         verts: torch.Tensor,
         batches: list[torch.Tensor],
         target_normals: torch.Tensor | None = None,
-        backward: bool = False,
-        deduplicate: bool = False,
+        backward: bool = False
     ) -> torch.Tensor:
         """
         Returns the loss of each individual on input verts
         (1, V, 3) -> (P,)
         """
         use_normal = cfg.loss.normal_weight > 0.0
-        if use_normal and deduplicate:
-            raise ValueError("Set deduplicate=False when normal_weight > 0.")
         if use_normal and target_normals is None:
             raise ValueError("target_normals required for normal_weight > 0.")
         
@@ -459,14 +432,13 @@ class Population:
                     indiv_sdfs, bnodes, bcounts, boffsets = self._fold_batch(indiv_idx, batch_verts, per_indiv_verts=True)
                 else:
                     batch_verts = None
-                    indiv_sdfs, bnodes, bcounts, boffsets = self._fold_batch(indiv_idx, verts, deduplicate=deduplicate)
+                    indiv_sdfs, bnodes, bcounts, boffsets = self._fold_batch(indiv_idx, verts)
 
                 #####################
                 # loss calculations #
                 #####################
                 
                 # sdf loss
-                # review: the loss only samples target surface points, so extra geometry away from the target costs nothing (only node_count_weight pushes back). Design limitation, not a bug
                 batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, cfg.loss.charbonnier_eps), dim=1)
                 
                 # normal alignment loss
@@ -484,8 +456,7 @@ class Population:
 
                     grad_norm = torch.sqrt(torch.sum(torch.square(grads), dim=-1) + 1e-12)  # (B, V)
                     normals = grads / grad_norm.unsqueeze(-1)
-                    # review: summed over V while the sdf loss is a mean over V, so normal_weight effectively scales with the sample count; inconsistent
-                    normal_error = torch.sum(1.0 - (normals*target_normals).sum(dim=-1), dim=1)
+                    normal_error = torch.mean(1.0 - (normals*target_normals).sum(dim=-1), dim=1)
                     batch_loss += cfg.loss.normal_weight*normal_error
                 
                 # smoothing regularization
@@ -514,39 +485,9 @@ class Population:
 
                 if backward:
                     batch_loss.sum().backward()
-                # review: with use_normal and not backward, batch_loss still holds an autograd graph (grad is enabled for normals). Writing it into `losses` keeps every batch's graph alive. Always detach
-                losses[indiv_idx] = batch_loss.detach() if backward else batch_loss
+                losses[indiv_idx] = batch_loss.detach()
 
         return losses
-
-
-    def get_node(self, idx: int | torch.Tensor):
-        node_slice = slice(idx, idx+1)
-        func, n_params = SDF_FUNCS[self.func_ids[idx]]
-        return SDFNode(
-            func, 
-            self.ids[node_slice], 
-            self.rotations[node_slice], 
-            self.translations[node_slice], 
-            self.inflates[node_slice], 
-            self.smoothings[node_slice], 
-            self.signs[node_slice],
-            self.params[node_slice, :n_params]
-        )
-        
-    
-    def set_node(self, idx: int | torch.Tensor, node: SDFNode):
-        node_slice = slice(idx, idx+1)
-        # review: linear search on every call; precompute a func -> (id, n_params) dict
-        func_id, n_params = [(i, n_params) for i, (func, n_params) in enumerate(SDF_FUNCS) if func == node.func][0]
-        self.func_ids[idx] = func_id
-        self.ids[node_slice] = node.id
-        self.rotations[node_slice] = node.rotation
-        self.translations[node_slice] = node.translation
-        self.inflates[node_slice] = node.inflate
-        self.smoothings[node_slice] = node.smoothing
-        self.signs[node_slice] = node.sign
-        self.params[node_slice, :n_params] = node.params
 
 
     def grad_desc(
@@ -600,11 +541,6 @@ class Population:
             for n in GRAD_DESC_FIELDS:
                 getattr(self, n)[node_worse] = saved[n][node_worse]
 
-            # Only assign new IDs to nodes that actually changed; preserve shared IDs on reverted individuals
-            improved_nodes = (~node_worse).nonzero(as_tuple=True)[0]
-            if improved_nodes.numel() > 0:
-                self.ids[improved_nodes] = torch.rand((improved_nodes.numel(),), device=self.device, dtype=self.ids.dtype)
-
             kept = torch.where(worse, start_losses, final)
 
         return kept
@@ -619,18 +555,16 @@ class Population:
             top_indivs = torch.topk(losses, k=min(cfg.output.top_k, losses.numel()), largest=False).indices
 
         # create bool mask for nodes belonging to top_indivs
-        # review: this hand-rolled re-layout could be _apply_layout(gather_idx, new_node_to_indiv, k), like crossover / mutate_structure; that would also fix the node_counts mismatch after the reorder below
+        # review: this hand-rolled re-layout could be _apply_layout(gather_idx, new_node_to_indiv, k), 
+        # like crossover / mutate_structure; that would also fix the node_counts mismatch after the reorder below
         node_mask = torch.isin(self.node_to_indiv, top_indivs)
-        # review: list duplicates PER_NODE_FIELDS + node_to_indiv
-        for attr in ["func_ids", "signs", "node_to_indiv", "ids", *GRAD_DESC_FIELDS]:
+        for attr in [*PER_NODE_FIELDS, "node_to_indiv"]:
             setattr(self, attr, getattr(self, attr)[node_mask])
 
         # Remap self.population and node indices to the newly sliced arrays (0 .. N_kept - 1)
         old_to_new = torch.full((node_mask.numel(),), -1, device=self.device, dtype=torch.int64)
         old_to_new[node_mask] = torch.arange(int(node_mask.sum()), device=self.device)
         self.population = [old_to_new[self.population[i]] for i in top_indivs.tolist()]
-        # review: self.pop_size is never read; other code uses cfg.train.pop_size or len(self.population)
-        self.pop_size = len(self.population)
         
         self.node_counts = self.node_counts[top_indivs]
         self.colors = self.colors[top_indivs]
@@ -639,19 +573,17 @@ class Population:
         indiv_map[top_indivs] = torch.arange(top_indivs.numel(), device=self.device)
         self.node_to_indiv = indiv_map[self.node_to_indiv]
 
-        # review: `stats` is just the losses, and train.py ignores the return value
-        stats = self.grad_desc(verts, cfg.output.steps, cfg.output.lr, normals)
+        final_losses = self.grad_desc(verts, cfg.output.steps, cfg.output.lr, normals)
 
         # Re-order self.population so index 0 is guaranteed to be the best
         with torch.no_grad():
             batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
-            final_losses = self.evaluate(verts, batches, normals)
             order = torch.argsort(final_losses, descending=False)
             # review: reorders population and colors but not node_counts / node_to_indiv, so node_counts[i] no longer matches population[i] afterwards. Harmless today because only get_individual runs after this
             self.population = [self.population[i] for i in order.tolist()]
             self.colors = self.colors[order]
 
-        return stats
+        return final_losses
         
         
     def crossover(self, weights: torch.Tensor, keep: torch.Tensor) -> None:
@@ -667,7 +599,6 @@ class Population:
         if K > P:
             raise ValueError(f"Cannot keep {K} individuals in a population of size {P}.")
 
-        # review: the `cumsum(F.pad(counts[:-1], (1, 0)))` exclusive-offsets idiom appears 4x (_fold_batch, crossover x2, mutate_structure); add a helper
         old_offsets = torch.cumsum(F.pad(self.node_counts[:-1], (1, 0)), dim=0)  # (P,)
 
         def expand_indivs(
@@ -694,7 +625,7 @@ class Population:
         elite_children, elite_nodes = expand_indivs(keep, child_offset=0)
         num_children = P - K
 
-        if num_children == 0:
+        if num_children == 0: # pretty sure this is always false
             self.colors = self.colors[keep]
             gather_idx = elite_nodes
             new_node_to_indiv = elite_children
@@ -702,13 +633,10 @@ class Population:
             # 2. Sample parent pairs for the remaining P - K slots (child indices K .. P - 1)
             a = torch.multinomial(weights, num_samples=num_children, replacement=True)
             b = torch.multinomial(weights, num_samples=num_children, replacement=True)
-            self.colors = torch.cat(
-                [
-                    self.colors[keep],
-                    0.5 * (self.colors[a] + self.colors[b]),
-                ],
-                dim=0,
-            )
+            self.colors = torch.cat([ 
+                self.colors[keep], 
+                F.normalize(self.colors[a] + self.colors[b], p=2, dim=-1) 
+            ], dim=0,)
 
             child_a, nodes_a = expand_indivs(a, child_offset=K)
             keep_a = torch.rand(nodes_a.shape[0], device=self.device) < 0.5
@@ -719,7 +647,7 @@ class Population:
             child_b, nodes_b = child_b[keep_b], nodes_b[keep_b]
 
             # 3. Combine preserved nodes (keys < 2*K) with crossover nodes (keys >= 2*K)
-            # review: a crossover child's first node can come from a subtractive parent node, whose sign is then silently ignored
+            # todo: random interleaf parent nodes (so order of parent nodes is preserved, but nodes from b doesn't always follow nodes from a)
             keys = torch.cat([elite_children * 2, child_a * 2, child_b * 2 + 1])
             selected_nodes = torch.cat([elite_nodes, nodes_a, nodes_b])
             selected_children = torch.cat([elite_children, child_a, child_b])
@@ -768,29 +696,31 @@ class Population:
     
     def _mutate_colors(self, indivs: torch.Tensor) -> None:
         """Moves each given individual's color by a random unit-length step (tracks speciation)."""
-        self.colors[indivs] += F.normalize(torch.normal(0.0, COLOR_MUT, (indivs.numel(), COLOR_DIM), device=self.device, dtype=self.dtype), p=2, dim=-1)
+        c = self.colors[indivs]
+        z = torch.randn_like(c)
+
+        # Project onto the tangent hyperplane orthogonal to c and normalize
+        tangent = z - (z * c).sum(dim=-1, keepdim=True) * c
+        tangent = F.normalize(tangent, p=2, dim=-1)
+
+        # Great-circle rotation by angle COLOR_STEP, re-normalized to prevent float drift
+        rotated = math.cos(COLOR_STEP) * c + math.sin(COLOR_STEP) * tangent
+        self.colors[indivs] = F.normalize(rotated, p=2, dim=-1)
 
 
-    def mutate(self, keep: torch.Tensor):
-        # review: docstring is stale: p_mut, std and max_angle come from cfg, not args; keep is described as indices but only keep.numel() is used
+    def mutate(self, keep_count: int):
         """
         Mutates all nodes with probability p_mut
         Args:
-            p_mut (float): Probability each node mutates
-            std (float): Standard deviation of mutation magnitude
-            max_angle (float): Maximum change in rotation angle
-            keep (Tensor): Individuals which may not be mutated
+            keep_count (Tensor): Number of top individuals which may not be mutated
         """
-        # review: reads like a TODO, but the length correction is already applied just below
-        # Since mutation occurs per node, there is an implicit bias towards shorter solutions
-        # a correction is needed to address this
         
         lengths = self.node_counts[self.node_to_indiv].to(self.dtype)
         
-        mask = torch.rand(self.func_ids.shape, device=self.device) < cfg.train.mut_p/lengths
-        convert_mask = torch.rand(self.func_ids.shape, device=self.device) < cfg.train.convert_p/lengths
-        if keep.numel() > 0:
-            keep_nodes = torch.cat(self.population[:keep.numel()])
+        mask: torch.Tensor = torch.rand(self.func_ids.shape, device=self.device) < cfg.train.mut_p/lengths
+        convert_mask: torch.Tensor = torch.rand(self.func_ids.shape, device=self.device) < cfg.train.convert_p/lengths
+        if keep_count > 0:
+            keep_nodes = torch.cat(self.population[:keep_count])
             mask[keep_nodes] = False
             convert_mask[keep_nodes] = False
         
@@ -801,27 +731,24 @@ class Population:
         back_idx = torch.unique(self.node_to_indiv[idx])
         # review: individuals that only get a conversion (convert_mask) don't have their color mutated, unlike param and structural mutations
         self._mutate_colors(back_idx)
-        
-        self.ids[idx] = torch.rand((K,), device=self.device, dtype=self.dtype)
-        
+                
         r_offsets = quat_random(K, cfg.train.mut_max_angle, device=self.device, dtype=self.dtype)
         self.rotations[idx] = F.normalize(quat_multiply(self.rotations[idx], r_offsets), p=2, dim=-1)
         
-        self.translations[idx] += torch.normal(0.0, cfg.train.mut_std, (K, 1, 3), device=self.device, dtype=self.dtype)
-        self.inflates[idx] += torch.normal(0.0, cfg.train.mut_std, (K, 1), device=self.device, dtype=self.dtype)
+        
+        mut_std = self.extent*cfg.train.mut_std
+        self.translations[idx] += torch.normal(0.0, mut_std, (K, 1, 3), device=self.device, dtype=self.dtype)
+        self.inflates[idx] += torch.normal(0.0, mut_std, (K, 1), device=self.device, dtype=self.dtype)
         if cfg.init.do_smoothing:
-            self.smoothings[idx] += torch.normal(0.0, cfg.train.mut_std,(K, 1), device=self.device, dtype=self.dtype)
-        # review: signs are never mutated anywhere (only set at init, by targeted_nodes, and copied in crossover), so a node can never switch between additive and subtractive
-        self.params[idx] += torch.normal(0.0, cfg.train.mut_std, (K, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
+            self.smoothings[idx] += torch.normal(0.0, mut_std,(K, 1), device=self.device, dtype=self.dtype)
+        self.params[idx] += torch.normal(0.0, mut_std, (K, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
         
         convert_idx = convert_mask.nonzero(as_tuple=True)[0]
         if convert_idx.numel() > 0:
             targets = torch.multinomial(self.func_weights, convert_idx.numel(), replacement=True).tolist()
-            # review: iterates a CUDA tensor, so each node_idx is a 0-d cuda tensor and get_node/set_node sync the GPU per node; iterate convert_idx.tolist()
-            for node_idx, target in zip(convert_idx, targets):
+            for node_idx, target in zip(convert_idx.tolist(), targets):
                 self.set_node(node_idx, self.get_node(node_idx).remap(SDF_FUNCS[target][0]))
-            # remap copies the source id, but the node changed so deduplication must not treat it as the original
-            self.ids[convert_idx] = torch.rand((convert_idx.numel(),), device=self.device, dtype=self.dtype)
+            self._mutate_colors(convert_idx)
     
     
     def residuals(self, verts: torch.Tensor, indivs: torch.Tensor) -> torch.Tensor:
@@ -839,7 +766,7 @@ class Population:
         row_of = {i: r for r, i in enumerate(indivs.tolist())}
         with torch.no_grad():
             for indiv_idx in self.gen_batches(cfg.setup.max_nodes_per_batch, indivs=list(row_of)):
-                sdfs, _, _, _ = self._fold_batch(indiv_idx, verts, deduplicate=True)
+                sdfs, _, _, _ = self._fold_batch(indiv_idx, verts)
                 rows = torch.tensor([row_of[i] for i in indiv_idx.tolist()], device=self.device, dtype=torch.int64)
                 out[rows] = sdfs
         return out
@@ -940,7 +867,6 @@ class Population:
 
         return {
             "func_ids": torch.full((A,), BOX_ID, device=self.device, dtype=self.func_ids.dtype),
-            "ids": torch.rand((A,), device=self.device, dtype=self.dtype),
             "signs": seed_sign[:, None],
             "rotations": rotation,
             "translations": translation,
@@ -977,10 +903,8 @@ class Population:
 
         offsets = torch.cumsum(F.pad(counts[:-1], (1, 0)), dim=0)  # (P,)
         survive = torch.ones((N,), device=self.device, dtype=torch.bool)
-        # review: stale reasoning: since 3da75df the first node's sign is not applied, so promoting a subtractive node makes it additive rather than inverting the shape
-        # never delete position 0: the first node's sign applies to the whole sdf, so removing it could
-        # promote a subtractive node to first and invert the shape (counts > 1 here, so 1..count-1 is non-empty)
-        del_pos = 1 + (torch.rand((del_indivs.numel(),), device=self.device)*(counts[del_indivs] - 1)).long().clamp_max(counts[del_indivs] - 2)
+        c = counts[del_indivs]  # assumes c >= 1
+        del_pos = (torch.rand(c.shape, device=self.device) * c).long().clamp_max(c - 1)
         survive[offsets[del_indivs] + del_pos] = False
 
         new: dict[str, torch.Tensor] | None = None
@@ -1012,11 +936,9 @@ class Population:
         self._mutate_colors(torch.cat([add_indivs, del_indivs]))
 
 
-    # review: no caller passes deduplicate=True, so the dedup branch below is dead, even though evaluate (deduplicate=True) and residuals dedup inside _fold_batch and would get bigger batches from it
-    def gen_batches(self, k: int, deduplicate: bool = False, indivs: list[int] | None = None) -> list[torch.Tensor]:
+    def gen_batches(self, k: int, indivs: list[int] | None = None) -> list[torch.Tensor]:
         """
-        Greedily packs individuals into batches of at most `k` unique (or total, if
-        `deduplicate=False`) nodes, breaking ties by minimum combined function types.
+        Greedily packs individuals into batches of at most `k` total nodes, breaking ties by minimum combined function types.
         Packs only `indivs` if given, otherwise the whole population.
         """
         P = len(self.population)
@@ -1035,70 +957,26 @@ class Population:
         unassigned = set(members)
         batches: list[torch.Tensor] = []
 
-        if not deduplicate:
-            while unassigned:
-                seed = min(unassigned, key=lambda i: (pop_func_masks[i].bit_count(), -counts_cpu[i]))
-                unassigned.remove(seed)
-
-                batch = [seed]
-                group_nodes = counts_cpu[seed]
-                group_func_mask = pop_func_masks[seed]
-
-                while group_nodes < k and unassigned:
-                    best_cand: int | None = None
-                    best_key: tuple[int, int] | None = None
-
-                    for cand in unassigned:
-                        new_total = group_nodes + counts_cpu[cand]
-                        if new_total > k:
-                            continue
-
-                        combined_types = (group_func_mask | pop_func_masks[cand]).bit_count()
-                        # Minimize new function types added, then pack largest fitting individual first
-                        key = (combined_types, -counts_cpu[cand])
-                        if best_key is None or key < best_key:
-                            best_key = key
-                            best_cand = cand
-
-                    if best_cand is None:
-                        break
-
-                    batch.append(best_cand)
-                    unassigned.remove(best_cand)
-                    group_nodes += counts_cpu[best_cand]
-                    group_func_mask |= pop_func_masks[best_cand]
-
-                batches.append(torch.tensor(batch, device=self.device, dtype=torch.int64))
-
-            return batches
-
-        ids_cpu: list[float] = self.ids.cpu().tolist()
-        pop_ids: dict[int, set[float]] = {
-            i: {ids_cpu[idx] for idx in self.population[i].tolist()} for i in members
-        }
-
         while unassigned:
-            seed = min(unassigned, key=lambda i: pop_func_masks[i].bit_count())
+            seed = min(unassigned, key=lambda i: (pop_func_masks[i].bit_count(), -counts_cpu[i]))
             unassigned.remove(seed)
 
             batch = [seed]
-            group_ids = set(pop_ids[seed])
+            group_nodes = counts_cpu[seed]
             group_func_mask = pop_func_masks[seed]
 
-            while len(group_ids) < k and unassigned:
+            while group_nodes < k and unassigned:
                 best_cand: int | None = None
                 best_key: tuple[int, int] | None = None
 
                 for cand in unassigned:
-                    cand_ids = pop_ids[cand]
-                    new_nodes = len(cand_ids - group_ids)
-                    if len(group_ids) + new_nodes > k:
+                    new_total = group_nodes + counts_cpu[cand]
+                    if new_total > k:
                         continue
 
-                    shared_nodes = len(cand_ids) - new_nodes
                     combined_types = (group_func_mask | pop_func_masks[cand]).bit_count()
-                    key = (-shared_nodes, combined_types)
-
+                    # Minimize new function types added, then pack largest fitting individual first
+                    key = (combined_types, -counts_cpu[cand])
                     if best_key is None or key < best_key:
                         best_key = key
                         best_cand = cand
@@ -1108,7 +986,7 @@ class Population:
 
                 batch.append(best_cand)
                 unassigned.remove(best_cand)
-                group_ids.update(pop_ids[best_cand])
+                group_nodes += counts_cpu[best_cand]
                 group_func_mask |= pop_func_masks[best_cand]
 
             batches.append(torch.tensor(batch, device=self.device, dtype=torch.int64))
