@@ -14,6 +14,7 @@ from config import cfg
 from model import Population, SDF
 from mesh_utils import reconstruct_sdf, remove_double_sided, resample_mesh, resample_mesh_edges
 
+# review: ablation.py has its own copy of this list
 shapes = [
     'datasets/shapes/dog.obj',
     'datasets/shapes/hand.obj',
@@ -31,6 +32,7 @@ def run(shape: str, run_dir: Path):
     models_path.mkdir()
     
     
+    # review: dead: models_path was just created by mkdir() (which raises if it already exists), so it is always empty
     for item in models_path.iterdir():
         if item.is_dir():
             shutil.rmtree(item)
@@ -76,11 +78,13 @@ def run(shape: str, run_dir: Path):
 
 
     # tracking init
+    # review: unfilled slots (fewer species than summary_count) stay 0; on the log axis matplotlib just draws them off-screen, so it's harmless, but nan would be cleaner (nit)
     loss_history = np.zeros((cfg.train.n_iter, cfg.report.summary_count))
     chamfer_history = np.full(cfg.train.n_iter, np.nan)
     iou_history = np.full(cfg.train.n_iter, np.nan)
     color_history = np.zeros((cfg.train.n_iter, cfg.report.summary_count, 3))
 
+    # review: `population` param shadows the outer `population` defined below; `iter` shadows the builtin
     def callback(iter: int, population: int, species_count: int, species_populations: torch.Tensor, losses: torch.Tensor, colors: torch.Tensor | None, sdfs: list[SDF]):
         """
         Args:
@@ -106,9 +110,11 @@ def run(shape: str, run_dir: Path):
             f.write(f"{iter},{losses[0].item():.8g},{m['chamfer']:.8g},{m['iou']:.8g}\n")
 
         loss_summary = ", ".join([f"{loss:.5g}" for loss in losses.detach().cpu().tolist()])
+        # review: label says 'Avg Nodes', but this only averages the top summary_count species reps, not the population
         node_count = sum(len(sdf.nodes) for sdf in sdfs)/len(sdfs)
         print(f"Generation {iter}/{cfg.train.n_iter} -- Species: {species_count}, Avg Nodes: {node_count:.5g}, Simpson's Index: {simpson_index(population, species_populations):.5g}, Top {cfg.report.summary_count} species:\nLoss: {loss_summary}{metrics_line}\n")
         loss_history[iter-1,:losses.numel()] = losses.detach().cpu().numpy()
+        # review: colors is never None (Population.train always passes a tensor, and its Callable type says Tensor), so this check is dead
         if colors is not None:
             color_history[iter-1,:losses.numel()] = colors.detach().cpu().numpy()
 
@@ -136,6 +142,7 @@ def run(shape: str, run_dir: Path):
             alpha=0.9,
         )
         ax.set_yscale("log")
+        # review: x axis is labelled Epoch here and in plot_metrics, but these are generations (the console says Generation)
         ax.set_xlabel("Epoch")
         ax.set_ylabel("Loss")
         ax.set_title(f"Population Loss History (Epoch {iter}/{cfg.train.n_iter})")
@@ -199,6 +206,7 @@ def run(shape: str, run_dir: Path):
 
     population.train(verts, callback, normals)
 
+    # review: with output.steps == 0 or top_k == 0, no final models or metrics are written at all
     if cfg.output.steps > 0 and cfg.output.top_k > 0:
         population.refine_top(
             verts,
@@ -206,6 +214,7 @@ def run(shape: str, run_dir: Path):
         )
         refined_sdfs = [
         population.get_individual(i)
+            # review: min() is redundant: refine_top already cut the population down to top_k
             for i in range(min(cfg.output.top_k, len(population.population)))
         ]
         write_model_files("final_refined", refined_sdfs)

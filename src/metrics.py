@@ -69,6 +69,7 @@ class ShapeMetrics:
             volume_samples (int): uniform points in the bounding box for IoU
             resolution (int): grid resolution used to reconstruct the SDF surface for chamfer distance
         """
+        # review: redundant call: train.py already passes a mesh that went through remove_double_sided
         mesh = remove_double_sided(mesh) # otherwise winding numbers cancel on double-sided targets
         tris = torch.tensor(mesh.triangles, device=device, dtype=dtype)
 
@@ -101,6 +102,7 @@ class ShapeMetrics:
             return float("inf") # no surface inside the box
         verts = verts.to(self.target_surface.device, self.target_surface.dtype)
         tris = verts[faces.long()]
+        # review: triangle areas are computed again inside resample_mesh
         areas = torch.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0], dim=-1).norm(dim=-1)
         if not torch.isfinite(areas).all() or areas.sum() <= 0:
             return float("inf")

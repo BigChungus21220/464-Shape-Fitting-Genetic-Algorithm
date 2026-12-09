@@ -88,6 +88,7 @@ def ring_segment_to_box(node: SDFNode) -> SDFNode:
 
 def segment_to_box(node: SDFNode) -> SDFNode:
     h = node.params[:, 0].abs()
+    # review: inf / new_inf / pad boilerplate repeats in every *_to_box (and others)
     inf = node.inflate.abs()
     new_inf = 0.5 * inf
     pad = 0.5 * inf
@@ -95,6 +96,7 @@ def segment_to_box(node: SDFNode) -> SDFNode:
     hx = pad
     hy = 0.5 * h + pad
     hz = pad
+    # review: the `zeros_like + [..., 1:2] = v.reshape(1,1,1)` offset pattern repeats throughout this file; add a helper
     offset = torch.zeros_like(node.translation)
     offset[..., 1:2] = 0.5 * h.reshape(1, 1, 1)
     rot, trans = _transform_local_frame(node, local_offset=offset)
@@ -162,6 +164,7 @@ def box_to_ring_segment(node: SDFNode) -> SDFNode:
     if torch.linalg.det(basis[0, 0]) < 0:
         basis[0, 0, 0, :] *= -1.0
 
+    # review: hand-rolled matrix->quat builds (w,x,y,z) at the end, but the codebase uses (x,y,z,w) (see utils.quat_apply), so the rotation is wrong for some axis permutations (e.g. box half-extents (0.4, 0.05, 0.25): IoU with the box 0.03 as-is vs 0.29 with quat_from_matrix). It also duplicates utils.quat_from_matrix: use quat_from_matrix(m)
     # Convert rotation matrix to quaternion (w, x, y, z)
     m = basis[0, 0]
     tr = m[0, 0] + m[1, 1] + m[2, 2]
@@ -201,6 +204,7 @@ def box_to_ring_segment(node: SDFNode) -> SDFNode:
 
     # Fit arc spine inside the (full_x, full_y) rectangle:
     # Spine half-chord c = max(full_x/2 - new_inf, eps), sagitta s = max(full_y - 2*new_inf, eps)
+    # review: there is no square-ish special case; a semicircle only comes from the s_sag <= c clamp
     # If square-ish (full_x ~= full_y), forms a semi-circle (theta = pi, r = c).
     # Otherwise, circular arc with chord 2c and sagitta s: r = (c^2 + s^2) / (2s), theta = 2*atan2(c, r - s).
     c = (0.5 * full_x - new_inf).clamp_min(1e-4)
@@ -217,6 +221,7 @@ def box_to_ring_segment(node: SDFNode) -> SDFNode:
     rot, trans = _transform_local_frame(node, q_delta=q_delta)
     offset_after_rot = torch.zeros_like(trans)
     offset_after_rot[..., 1:2] = -y_arc_center.reshape(1, 1, 1)
+    # review: two-step 'rotate then offset' via replace() repeats in segment_to_ring_segment, box_to_segment, cylinder_to_segment, cone_to_segment; add a post-rotation offset arg to _transform_local_frame
     rot, trans = _transform_local_frame(
         replace(node, rotation=rot, translation=trans),
         local_offset=offset_after_rot,
@@ -235,6 +240,7 @@ def segment_to_ring_segment(node: SDFNode) -> SDFNode:
     # Rotate by +90 deg around Z so RingSegment +X aligns with Segment +Y, and RingSegment +Y aligns with Segment -X.
     # Then endpoints become (r*cos(half_t), -h/2, 0) and (r*cos(half_t), +h/2, 0).
     # Shift by (-r*cos(half_t), +h/2, 0) so endpoints sit at (0,0,0) and (0,h,0).
+    # review: unit-axis tensor construction repeats in many mappers (x/y/z_axis); add a helper
     z_axis = torch.tensor([[[0.0, 0.0, 1.0]]], dtype=h.dtype, device=h.device)
     q_delta = quat_from_axis_angle(z_axis, torch.full((1, 1, 1), 0.5 * math.pi, dtype=h.dtype, device=h.device))
 
@@ -252,6 +258,7 @@ def segment_to_ring_segment(node: SDFNode) -> SDFNode:
     return _make_node(node, sdRingSegment, [theta, r], node.inflate.abs(), rot, trans)
 
 def cylinder_to_ring_segment(node: SDFNode) -> SDFNode:
+    # review: 'full/near-full ring' / 'torus-like' is wrong: theta = pi is clipped to a semicircle by sdRingSegment, so a stubby cylinder becomes half a torus
     # Use segment mapping if long (h > r), or use torus (full/near-full ring) if stubby (h <= r)
     r_cyl = node.params[:, 0].abs()
     h_cyl = node.params[:, 1].abs()
@@ -274,6 +281,7 @@ def cone_to_ring_segment(node: SDFNode) -> SDFNode:
 
 def point_to_ring_segment(node: SDFNode) -> SDFNode:
     inf = node.inflate.abs()
+    # review: rand is pointless: 180 + rand*180 deg is always clamped to pi
     # angle = random >= 180 deg (clamped to pi since sdRingSegment clips |theta| to pi)
     rand_deg = 180.0 + 180.0 * torch.rand_like(inf)
     theta = torch.deg2rad(rand_deg).clamp(max=math.pi)
@@ -297,6 +305,7 @@ def box_to_cylinder(node: SDFNode) -> SDFNode:
     axis_idx = torch.argmin(torch.stack([diff_0, diff_1, diff_2])).item()
 
     rem = [i for i in range(3) if i != axis_idx]
+    # review: comment says geometric mean, but the code uses the arithmetic mean
     # Geometric mean of the two cap half-extents preserves cross-sectional area (pi*r^2 ~= 4*a*b or inscribed/avg)
     r = 0.5 * (dims[:, rem[0]:rem[0]+1] + dims[:, rem[1]:rem[1]+1])
     h = dims[:, axis_idx:axis_idx+1]
@@ -330,6 +339,7 @@ def ring_segment_to_cylinder(node: SDFNode) -> SDFNode:
         q_delta = quat_between_vectors(x_axis, z_axis)
         rot, trans = _transform_local_frame(node, local_offset=mid, q_delta=q_delta)
         return _make_node(node, sdCappedCylinder, [r_cyl, h_cyl], new_inf, rot, trans)
+    # review: at theta == pi this builds a full-circle cylinder around the ring center for a semicircle, a discontinuous jump from the theta < pi branch
     else:
         # Bounding cylinder (axis already Z)
         r_cyl = r + 0.5 * inf
@@ -399,6 +409,7 @@ def point_to_cone(node: SDFNode) -> SDFNode:
 # =====================================================================
 
 def box_to_point(node: SDFNode) -> SDFNode:
+    # review: radius = mean *full* dimension + inflate, about 2x the mean half-extent, so the sphere is usually much bigger than the source (same in cylinder_to_point)
     # Center point; inflate = avg size + inflate (full size = 2 * half-extent)
     dims = node.params[:, :3].abs()
     avg_size = (2.0 * dims).mean(dim=1)

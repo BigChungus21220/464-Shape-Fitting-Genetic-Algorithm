@@ -82,6 +82,7 @@ class ConfigNode(dict[Any, Any]):
 
 
 class Config(ConfigNode):
+    # review: duplicates the wrapping loop in ConfigNode.__init__; could reuse it
     def load(self, path: str | Path) -> None:
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}

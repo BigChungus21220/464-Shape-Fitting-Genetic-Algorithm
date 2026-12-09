@@ -12,6 +12,7 @@ report:
   plot_every: 10
   metrics_every: 10 # chamfer / IoU every this many generations (and the first and last)
   save_every: 20 # write intermediate models every this many generations, or null for none
+  # review: unused: train.py hardcodes run_dir/'models' and never reads report.models_path
   models_path: models/
   reconstruction_resolution: 200
 
@@ -28,6 +29,7 @@ train:
   pop_size: 500
   mut_p: 0.1
   convert_p: 0.2
+  # review: mut_std is absolute, not scaled by the target extent like init.std (std*extent) and targeted r_min/r_max, so mutation size depends on mesh units. Latent: all current datasets have half-extent 0.34-0.49
   mut_std: 0.05
   mut_max_angle: 0.01
   keep_best: 2
@@ -61,4 +63,5 @@ output:
   top_k: 5
   steps: 300
   lr: 1.0e-2
+  # review: unused: write_model_files always uses report.reconstruction_resolution, also for final_refined
   reconstruction_resolution: 200

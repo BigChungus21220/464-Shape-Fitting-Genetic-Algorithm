@@ -7,6 +7,7 @@ from utils import norm, norm2, dot, cat
 
 SdfType = Callable[..., torch.Tensor]
 
+# review: unused: nothing calls estimateNormal (normals come from autograd in Population.evaluate)
 def estimateNormal(sdf: Callable[[torch.Tensor], torch.Tensor], p: torch.Tensor, eps: float = 1e-5):
     """Estimates the normal of a scalar field
 
@@ -82,6 +83,7 @@ def sdRingSegment(p: torch.Tensor, theta: torch.Tensor, r: torch.Tensor):
     px = torch.abs(p[:,:,0:1])
     py = p[:,:,1:2]
     
+    # review: theta is clipped to pi, so a ring segment is at most a semicircle; some sdf_mappings comments/code assume a full ring or theta > 180 deg
     half_theta = torch.clip(torch.abs(theta), max=torch.pi)/2
     c = torch.cos(half_theta)
     s = torch.sin(half_theta)
@@ -117,6 +119,7 @@ def sdCappedCone(p: torch.Tensor, h: torch.Tensor, r1: torch.Tensor, r2: torch.T
     q = cat(norm(p[:,:,:2]), p[:,:,2:])
     k1 = cat(r2a, ha)
     k2 = cat(r2a-r1a, 2.0*ha)
+    # review: builtin abs() here while the rest of the file uses torch.abs
     ca = cat(q[:,:,0:1] - torch.minimum(q[:,:,0:1], torch.where(q[:,:,1:2] < 0.0, r1a, r2a)), abs(q[:,:,1:2]) - ha)
     cb = q - k1 + k2*torch.clip(dot(k1-q, k2)/norm2(k2), 0, 1)
     s = torch.where((cb[:,:,0:1] < 0) & (ca[:,:,1:2] < 0), -1, 1)

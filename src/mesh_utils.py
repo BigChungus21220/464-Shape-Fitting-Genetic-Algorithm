@@ -33,6 +33,7 @@ def reconstruct_sdf(sdf: SDF, lower: Sequence[float], upper: Sequence[float], gr
     Returns:
         (vertices: (N, 3), faces: (M, 3)): Reconstructed mesh
     """
+    # review: hardcoded cuda ignores cfg.setup.device and the sdf's device, so device: cpu breaks here
     device = torch.device('cuda')
     dtype = torch.float32
     sdf_ix = sdf.to(device, dtype)
@@ -49,6 +50,7 @@ def reconstruct_sdf(sdf: SDF, lower: Sequence[float], upper: Sequence[float], gr
     return ix.dual_contouring(grid, intersection=intersection, clamp=False)
 
 
+# review: tri_normals is required, so metrics.py builds dummy zero normals twice just to call this; make it optional. Docstring also leaves out num_samples
 def resample_mesh(tris: torch.Tensor, tri_normals: torch.Tensor, num_samples: int):
     """Resamples points on the mesh surface uniformly by area
 

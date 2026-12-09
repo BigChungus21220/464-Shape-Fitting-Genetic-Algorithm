@@ -8,6 +8,7 @@ import shutil
 from config import cfg
 from train import run, shapes
 
+# review: shape list lives in train.py, and ablation.py keeps a separate copy of the same list
 SHAPE_NAMES = {Path(s).stem: s for s in shapes}
 
 def main():
@@ -20,6 +21,7 @@ def main():
     cfg.load(args.config)
     
     shape = SHAPE_NAMES.get(args.shape, args.shape)
+    # review: only prints and keeps going: the run dir is created and the run then crashes in trimesh.load. Should exit here
     if not Path(shape).exists():
         print(f"{args.shape} is not a valid path or model shorthand")
     
