@@ -1,4 +1,5 @@
 output/
+ablations/
 .vscode/
 
 # Byte-compiled / optimized / DLL files
