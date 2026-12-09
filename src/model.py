@@ -25,7 +25,7 @@ SDF_FUNCS: list[tuple[SdfType, int]] = [(func, len(inspect.signature(func).param
 MAX_PARAMS = max(n for _, n in SDF_FUNCS)
 BOX_ID = next(i for i, (func, _) in enumerate(SDF_FUNCS) if func is sdBox)
 COLOR_DIM = 8
-# review: has no effect: _mutate_colors normalizes the noise to unit length, so this std is irrelevant
+# review: has no effect: _mutate_colors normalizes the noise to unit length, so this std is irrelevant. Logic bug: each step (1.0) exceeds species_thresh (0.7), so every mutated individual becomes its own species (measured on dog: ~100 color steps/gen, 100-130 singleton species/gen), and fitness_sharing then divides by 1, boosting every fresh mutant. The intended step was probably COLOR_MUT
 COLOR_MUT = 0.01
 GRAD_DESC_FIELDS = ("rotations", "translations", "inflates", "smoothings", "params")
 # every tensor indexed by node (N, ...)
@@ -325,6 +325,7 @@ class Population:
         self.func_weights = weights
         
         # figure out how many nodes each individual has
+        # review: mixes passed-in args (std, p_add, min/max_nodes, ...) with direct cfg reads (train.pop_size, init.do_smoothing); pick one
         self.node_counts = torch.randint(min_nodes, max_nodes + 1, (cfg.train.pop_size,), device=self.device, dtype=torch.int64)
         counts_cpu = self.node_counts.tolist()
         self.node_to_indiv = torch.repeat_interleave(
@@ -465,6 +466,7 @@ class Population:
                 #####################
                 
                 # sdf loss
+                # review: the loss only samples target surface points, so extra geometry away from the target costs nothing (only node_count_weight pushes back). Design limitation, not a bug
                 batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, cfg.loss.charbonnier_eps), dim=1)
                 
                 # normal alignment loss
@@ -617,6 +619,7 @@ class Population:
             top_indivs = torch.topk(losses, k=min(cfg.output.top_k, losses.numel()), largest=False).indices
 
         # create bool mask for nodes belonging to top_indivs
+        # review: this hand-rolled re-layout could be _apply_layout(gather_idx, new_node_to_indiv, k), like crossover / mutate_structure; that would also fix the node_counts mismatch after the reorder below
         node_mask = torch.isin(self.node_to_indiv, top_indivs)
         # review: list duplicates PER_NODE_FIELDS + node_to_indiv
         for attr in ["func_ids", "signs", "node_to_indiv", "ids", *GRAD_DESC_FIELDS]:
@@ -664,6 +667,7 @@ class Population:
         if K > P:
             raise ValueError(f"Cannot keep {K} individuals in a population of size {P}.")
 
+        # review: the `cumsum(F.pad(counts[:-1], (1, 0)))` exclusive-offsets idiom appears 4x (_fold_batch, crossover x2, mutate_structure); add a helper
         old_offsets = torch.cumsum(F.pad(self.node_counts[:-1], (1, 0)), dim=0)  # (P,)
 
         def expand_indivs(
@@ -807,6 +811,7 @@ class Population:
         self.inflates[idx] += torch.normal(0.0, cfg.train.mut_std, (K, 1), device=self.device, dtype=self.dtype)
         if cfg.init.do_smoothing:
             self.smoothings[idx] += torch.normal(0.0, cfg.train.mut_std,(K, 1), device=self.device, dtype=self.dtype)
+        # review: signs are never mutated anywhere (only set at init, by targeted_nodes, and copied in crossover), so a node can never switch between additive and subtractive
         self.params[idx] += torch.normal(0.0, cfg.train.mut_std, (K, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
         
         convert_idx = convert_mask.nonzero(as_tuple=True)[0]

@@ -83,6 +83,7 @@ class ShapeMetrics:
 
             lo = torch.tensor(self.lower, device=device, dtype=dtype)
             hi = torch.tensor(self.upper, device=device, dtype=dtype)
+            # review: both metrics only look inside [lower, upper]: IoU samples volume points in the box and chamfer reconstructs only the box, so geometry outside the padded target bbox is invisible to them (and to the surface-only training loss)
             self.volume_points = lo + (hi - lo)*torch.rand(volume_samples, 3, device=device, dtype=dtype)
         with torch.no_grad():
             self.target_inside = winding_number(self.volume_points, tris).abs() > 0.5
