@@ -1,0 +1,62 @@
+%YAML 1.1
+---
+preproc:
+  resample: # struct or null to use original vertices
+    area: 250 # num vertices to sample from surface
+    edges: 250 # number of vertices to sample from edges
+    edge_bias: 2
+  padding: 0.05 # percent padding to add to reconstruction bounds
+
+report:
+  summary_count: 10 # number of top species to report
+  plot_every: 10
+  metrics_every: 10 # chamfer / IoU every this many generations (and the first and last)
+  save_every: 20 # write intermediate models every this many generations, or null for none
+  reconstruction_resolution: 100
+
+init:
+  std: 0.1
+  min_nodes: 10
+  max_nodes: 30
+  do_smoothing: true
+  p_add: 0.95
+  func_weights: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+
+train:
+  n_iter: 5
+  pop_size: 500
+  mut_p: 0.1
+  convert_p: 0.2
+  mut_std: 0.05
+  mut_max_angle: 0.01
+  keep_best: 2
+  species_thresh: 0.7 # color similarity threshold for two individuals to be considered the same species
+  fitness_sharing: true # whether to divide fitness by species population to preserve diversity
+  targeted: # targeted structural mutation, struct or null
+    add_p: 0.05 # chance per individual to gain a node over a high error region
+    delete_p: 0.05 # chance per individual to lose a random node
+    k_neighbors: 32 # max target points in the cluster a new node is fit to
+    err_quantile: 0.5 # cluster only points above this quantile of the individual's error
+    r_min: 0.01 # min half extent of a new node, fraction of the target extent
+    r_max: 0.3 # max half extent of a new node, fraction of the target extent
+    max_nodes: 60 # no adds past this many nodes
+  refine: # struct or null
+    refine_every: 1
+    refine_steps: 5
+    refine_lr: 1.0e-2
+
+loss:
+  normal_weight: 0.00005
+  smoothing_weight: 0.005
+  node_count_weight: 0.01 # loss *= 1 + node_count_weight*node_count
+  charbonnier_eps: 0.001
+
+setup:
+  max_nodes_per_batch: 2048
+  device: cuda # cuda, cpu, or null
+  seed: null # int or null
+
+output:
+  top_k: 5
+  steps: 300
+  lr: 1.0e-2

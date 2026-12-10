@@ -17,4 +17,8 @@ python src/main.py <shape name or .obj file path> [-o <output folder>] [-c <conf
 ```
 Or run `python src/ablation.py` to do all ablation studies
 
+### Profiling:
+
+`python src/main.py dog -c configs/profiling.yaml -p profiles`
+
 ## Project Structure
