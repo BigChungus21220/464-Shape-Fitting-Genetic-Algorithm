@@ -548,42 +548,24 @@ class Population:
 
     def refine_top(self, verts: torch.Tensor, normals: torch.Tensor | None = None):
         """Keeps only the top_k lowest-loss individuals and runs deep gradient descent on them."""
-        # find top_k candidates with lowest loss
-        with torch.no_grad():
-            batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
-            losses = self.evaluate(verts, batches, normals)
-            top_indivs = torch.topk(losses, k=min(cfg.output.top_k, losses.numel()), largest=False).indices
+        losses = self.evaluate(verts, self.gen_batches(cfg.setup.max_nodes_per_batch), normals)
+        self._select(torch.topk(losses, k=min(cfg.output.top_k, losses.numel()), largest=False).indices)
 
-        # create bool mask for nodes belonging to top_indivs
-        # review: this hand-rolled re-layout could be _apply_layout(gather_idx, new_node_to_indiv, k), 
-        # like crossover / mutate_structure; that would also fix the node_counts mismatch after the reorder below
-        node_mask = torch.isin(self.node_to_indiv, top_indivs)
-        for attr in [*PER_NODE_FIELDS, "node_to_indiv"]:
-            setattr(self, attr, getattr(self, attr)[node_mask])
+        losses = self.grad_desc(verts, cfg.output.steps, cfg.output.lr, normals)
+        order = torch.argsort(losses) # index 0 is the best
+        self._select(order)
+        return losses[order]
 
-        # Remap self.population and node indices to the newly sliced arrays (0 .. N_kept - 1)
-        old_to_new = torch.full((node_mask.numel(),), -1, device=self.device, dtype=torch.int64)
-        old_to_new[node_mask] = torch.arange(int(node_mask.sum()), device=self.device)
-        self.population = [old_to_new[self.population[i]] for i in top_indivs.tolist()]
-        
-        self.node_counts = self.node_counts[top_indivs]
-        self.colors = self.colors[top_indivs]
 
-        indiv_map = torch.full((losses.numel(),), -1, device=self.device, dtype=torch.int64)
-        indiv_map[top_indivs] = torch.arange(top_indivs.numel(), device=self.device)
-        self.node_to_indiv = indiv_map[self.node_to_indiv]
-
-        final_losses = self.grad_desc(verts, cfg.output.steps, cfg.output.lr, normals)
-
-        # Re-order self.population so index 0 is guaranteed to be the best
-        with torch.no_grad():
-            batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
-            order = torch.argsort(final_losses, descending=False)
-            # review: reorders population and colors but not node_counts / node_to_indiv, so node_counts[i] no longer matches population[i] afterwards. Harmless today because only get_individual runs after this
-            self.population = [self.population[i] for i in order.tolist()]
-            self.colors = self.colors[order]
-
-        return final_losses
+    def _select(self, indivs: torch.Tensor) -> None:
+        """Keeps only `indivs`, in that order."""
+        counts = self.node_counts[indivs]
+        self.colors = self.colors[indivs]
+        self._apply_layout(
+            torch.cat([self.population[i] for i in indivs.tolist()]),
+            torch.repeat_interleave(torch.arange(len(indivs), device=self.device), counts),
+            len(indivs),
+        )
         
         
     def crossover(self, weights: torch.Tensor, keep: torch.Tensor) -> None:
