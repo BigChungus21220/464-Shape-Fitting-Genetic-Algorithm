@@ -709,11 +709,9 @@ class Population:
         idx = mask.nonzero(as_tuple=True)[0]
         K = idx.numel()
         
-        # get the indices of pop which have changed
-        back_idx = torch.unique(self.node_to_indiv[idx])
-        # review: individuals that only get a conversion (convert_mask) don't have their color mutated, unlike param and structural mutations
-        self._mutate_colors(back_idx)
-                
+        # one color step for every individual with a mutated or converted node
+        self._mutate_colors(torch.unique(self.node_to_indiv[mask | convert_mask]))
+
         r_offsets = quat_random(K, cfg.train.mut_max_angle, device=self.device, dtype=self.dtype)
         self.rotations[idx] = F.normalize(quat_multiply(self.rotations[idx], r_offsets), p=2, dim=-1)
         
@@ -730,7 +728,6 @@ class Population:
             targets = torch.multinomial(self.func_weights, convert_idx.numel(), replacement=True).tolist()
             for node_idx, target in zip(convert_idx.tolist(), targets):
                 self.set_node(node_idx, self.get_node(node_idx).remap(SDF_FUNCS[target][0]))
-            self._mutate_colors(convert_idx)
     
     
     def residuals(self, verts: torch.Tensor, indivs: torch.Tensor) -> torch.Tensor:
