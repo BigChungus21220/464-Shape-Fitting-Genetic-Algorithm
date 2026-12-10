@@ -183,9 +183,8 @@ def box_to_ring_segment(node: SDFNode) -> SDFNode:
 
     # Fit arc spine inside the (full_x, full_y) rectangle:
     # Spine half-chord c = max(full_x/2 - new_inf, eps), sagitta s = max(full_y - 2*new_inf, eps)
-    # review: there is no square-ish special case; a semicircle only comes from the s_sag <= c clamp
-    # If square-ish (full_x ~= full_y), forms a semi-circle (theta = pi, r = c).
-    # Otherwise, circular arc with chord 2c and sagitta s: r = (c^2 + s^2) / (2s), theta = 2*atan2(c, r - s).
+    # Circular arc with chord 2c and sagitta s: r = (c^2 + s^2) / (2s), theta = 2*atan2(c, r - s).
+    # s is clamped to <= c, so a deep box (s >= c) gives a semicircle (theta = pi, r = c).
     c = (0.5 * full_x - new_inf).clamp_min(1e-4)
     s_sag = (full_y - 2.0 * new_inf).clamp_min(1e-4)
     # Clamp sagitta <= c so theta <= pi
