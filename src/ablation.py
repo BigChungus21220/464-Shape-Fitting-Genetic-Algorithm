@@ -17,10 +17,10 @@ base_config = Path("src/config.yaml")
 with base_config.open("r", encoding="utf-8") as f:
     base_cfg: dict[str, Any] = yaml.safe_load(f) or {}
 
-TRIALS = 5
+TRIALS = 3
 
 out_base = Path("ablations")
-out_base.mkdir(exist_ok=True)
+out_base.mkdir(parents=True, exist_ok=True)
 
 shapes = [
     'datasets/shapes/dog.obj',
@@ -32,18 +32,18 @@ shapes = [
 
 # list of modifications to the base config for each ablation study
 ablations: list[tuple[str, dict[str, Any]]] = [
-    ("base", {}),
+    #("base", {}),
     #("no_resample", {
     #    "preproc": { "resample": None }
     #}),
-    ("no_smoothing", {
-        "init": { "do_smoothing": False },
-        "loss": { "smoothing_weight": 0.0 }
-    }),
+    #("no_smoothing", {
+    #    "init": { "do_smoothing": False },
+    #    "loss": { "smoothing_weight": 0.0 }
+    #}),
     *[
         (f"no_class_{name}", {
-            "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(6)] }
-        }) for (i, name) in enumerate(["box", "ring", "segment", "cylinder", "capped_cone", "point"])
+            "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(6)] } #"box", "ring",
+        }) for (i, name) in enumerate([ "segment", "cylinder", "capped_cone", "point"])
     ],
     ("no_convert_mutation", {
         "train": { "convert_p": 0.0 }
@@ -70,11 +70,12 @@ ablations: list[tuple[str, dict[str, Any]]] = [
 ]
 
 failing: list[tuple[str, str]] = []
-for i, (name, modification) in enumerate(ablations):
-    ablation_folder = out_base / name
-    ablation_folder.mkdir(exist_ok=True)
+for k in range(TRIALS):
+    for i, (name, modification) in enumerate(ablations):
+        ablation_folder = out_base / name
+        ablation_folder.mkdir(parents=True, exist_ok=True)
 
-    for k in range(TRIALS):
+   
         trial_folder = model_folder = ablation_folder / str(k)
         trial_config = ablation_folder / "config.yaml"
         
@@ -92,7 +93,7 @@ for i, (name, modification) in enumerate(ablations):
         for j, shape in enumerate(shapes):
             shape_path = Path(shape)
             model_folder = trial_folder  / shape_path.stem
-            model_folder.mkdir(exist_ok=True)
+            model_folder.mkdir(parents=True, exist_ok=True)
             
             print(f"Fitting {shape} ({j+1}/{len(shapes)})")
             

@@ -30,8 +30,8 @@ requests==2.34.2
 rich==14.3.4
 scipy==1.18.1
 setuptools==78.1.0
-sympy==1.13.1
-torch==2.6.0+cu124
+sympy>=1.13.1
+torch>=2.6.0
 tqdm==4.70.1
 trimesh==5.2.1
 typing_extensions==4.16.0
