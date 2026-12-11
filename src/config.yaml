@@ -12,7 +12,6 @@ report:
   plot_every: 10
   metrics_every: 10 # chamfer / IoU every this many generations (and the first and last)
   save_every: 20 # write intermediate models every this many generations, or null for none
-  models_path: models/
   reconstruction_resolution: 200
 
 init:
@@ -47,7 +46,7 @@ train:
     refine_lr: 1.0e-2
 
 loss:
-  normal_weight: 0.001
+  normal_weight: 0.00005
   smoothing_weight: 0.005
   node_count_weight: 0.01 # loss *= 1 + node_count_weight*node_count
   charbonnier_eps: 0.001
@@ -61,4 +60,3 @@ output:
   top_k: 5
   steps: 300
   lr: 1.0e-2
-  reconstruction_resolution: 200

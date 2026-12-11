@@ -5,6 +5,9 @@ import subprocess
 import sys
 import copy
 
+from main import shapes
+from sdf import SDF_FUNCS
+
 def deep_update(base: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
     for key, value in updates.items():
         if isinstance(value, dict) and isinstance(base.get(key), dict):
@@ -22,14 +25,6 @@ TRIALS = 3
 out_base = Path("ablations")
 out_base.mkdir(parents=True, exist_ok=True)
 
-shapes = [
-    'datasets/shapes/dog.obj',
-    'datasets/shapes/hand.obj',
-    'datasets/shapes/pot.obj',
-    'datasets/shapes/rod.obj',
-    'datasets/shapes/sofa.obj'
-]
-
 # list of modifications to the base config for each ablation study
 ablations: list[tuple[str, dict[str, Any]]] = [
     #("base", {}),
@@ -42,8 +37,8 @@ ablations: list[tuple[str, dict[str, Any]]] = [
     #}),
     *[
         (f"no_class_{name}", {
-            "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(6)] } #"box", "ring",
-        }) for (i, name) in enumerate([ "segment", "cylinder", "capped_cone", "point"])
+            "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(len(SDF_FUNCS))] }
+        }) for (i, (_, _, name)) in enumerate(SDF_FUNCS)
     ],
     ("no_convert_mutation", {
         "train": { "convert_p": 0.0 }

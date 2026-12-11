@@ -1,5 +1,3 @@
-# model loading
-
 import torch
 
 def charbonnier_loss(value: torch.Tensor, eps: float):
@@ -63,7 +61,7 @@ def quat_multiply(q1: torch.Tensor, q2: torch.Tensor) -> torch.Tensor:
         q1 (Tensor): (..., 4)
         q2 (Tensor): (..., 4)
     Returns:
-        Rotated vectors of shape (..., 3).
+        product (Tensor): (..., 4)
     """
     x1, y1, z1, w1 = q1.unbind(-1)
     x2, y2, z2, w2 = q2.unbind(-1)
@@ -82,9 +80,9 @@ def quat_random(batch_size: int, max_angle: float, device: torch.device | str, d
     axis = torch.randn((batch_size, 3), device=device, dtype=dtype)
     axis = torch.nn.functional.normalize(axis, p=2, dim=-1)
 
-    half_theta = 0.5*max_angle*torch.rand((batch_size, 1), device=device, dtype=dtype)
+    theta = max_angle*torch.rand((batch_size, 1), device=device, dtype=dtype)
 
-    q = cat(axis*torch.sin(half_theta), torch.cos(half_theta))
+    q = quat_from_axis_angle(axis, theta)
 
     return q.unsqueeze(1)
 
@@ -121,7 +119,7 @@ def quat_from_axis_angle(axis: torch.Tensor, angle: torch.Tensor) -> torch.Tenso
 def quat_between_vectors(v_from: torch.Tensor, v_to: torch.Tensor) -> torch.Tensor:
     """Shortest rotation q such that quat_apply(q, v_from) == v_to. Inputs: (..., 3) unit vectors."""
     dot_p = (v_from * v_to).sum(dim=-1, keepdim=True)
-    cross_p = torch.cross(v_from, v_to, dim=-1)
+    cross_p = torch.linalg.cross(v_from, v_to, dim=-1)
     w = 1.0 + dot_p
     q = torch.cat([cross_p, w], dim=-1)
     # Handle anti-parallel case (dot_p ~= -1)

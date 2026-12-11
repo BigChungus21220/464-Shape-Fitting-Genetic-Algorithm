@@ -1,5 +1,6 @@
 # main genetic algorithm loop
 
+from typing import cast
 import random
 import torch
 import trimesh
@@ -7,20 +8,11 @@ import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 import json
-import shutil
 from metrics import ShapeMetrics
 
 from config import cfg
 from model import Population, SDF
 from mesh_utils import reconstruct_sdf, remove_double_sided, resample_mesh, resample_mesh_edges
-
-shapes = [
-    'datasets/shapes/dog.obj',
-    'datasets/shapes/hand.obj',
-    'datasets/shapes/pot.obj',
-    'datasets/shapes/rod.obj',
-    'datasets/shapes/sofa.obj'
-]
 
 def simpson_index(N: int, n: torch.Tensor):
     return 1 - torch.sum(n*(n - 1)).detach().cpu().item()/(N*(N - 1))
@@ -28,14 +20,9 @@ def simpson_index(N: int, n: torch.Tensor):
 def run(shape: str, run_dir: Path):
     fig_path = run_dir/"loss_history.png"
     models_path = run_dir/"models"
+    if models_path.exists():
+        raise FileExistsError("models folder already exists. (this should be unreachable)")
     models_path.mkdir()
-    
-    
-    for item in models_path.iterdir():
-        if item.is_dir():
-            shutil.rmtree(item)
-        else:
-            item.unlink()
     
     if cfg.setup.seed is not None:
         random.seed(cfg.setup.seed)
@@ -63,7 +50,7 @@ def run(shape: str, run_dir: Path):
         surf_verts, surf_normals = resample_mesh(tris, tri_normals, cfg.preproc.resample.area)
         edge_verts, edge_normals = resample_mesh_edges(tris, tri_normals, cfg.preproc.resample.edges, cfg.preproc.resample.edge_bias)
         verts = torch.cat([surf_verts, edge_verts], dim=0).unsqueeze(0)
-        normals = torch.cat([surf_normals, edge_normals], dim=0).unsqueeze(0)
+        normals = torch.cat([cast(torch.Tensor, surf_normals), edge_normals], dim=0).unsqueeze(0)
 
 
 
@@ -76,15 +63,15 @@ def run(shape: str, run_dir: Path):
 
 
     # tracking init
-    loss_history = np.zeros((cfg.train.n_iter, cfg.report.summary_count))
+    loss_history = np.full((cfg.train.n_iter, cfg.report.summary_count), np.nan)
     chamfer_history = np.full(cfg.train.n_iter, np.nan)
     iou_history = np.full(cfg.train.n_iter, np.nan)
-    color_history = np.zeros((cfg.train.n_iter, cfg.report.summary_count, 3))
+    color_history = np.full((cfg.train.n_iter, cfg.report.summary_count, 3), np.nan)
 
-    def callback(iter: int, population: int, species_count: int, species_populations: torch.Tensor, losses: torch.Tensor, colors: torch.Tensor | None, sdfs: list[SDF]):
+    def callback(epoch: int, population: int, species_count: int, species_populations: torch.Tensor, losses: torch.Tensor, colors: torch.Tensor, sdfs: list[SDF]):
         """
         Args:
-            iter (int): Generation number (starting at 1)
+            epoch (int): Generation number (starting at 1)
             population (int): Overall population
             species_count (int): Number of species in total
             species_populations (torch.Tensor): Population of every species
@@ -94,36 +81,36 @@ def run(shape: str, run_dir: Path):
         """
         
         # chamfer distance and IoU of the best individual against the target (slow, so not every generation)
-        if iter % cfg.report.metrics_every == 0 or iter == 1 or iter == cfg.train.n_iter:
+        if epoch % cfg.report.metrics_every == 0 or epoch == 1 or epoch == cfg.train.n_iter:
             m = metrics(sdfs[0])
             metrics_line = f"\nBest -- Chamfer: {m['chamfer']:.5g}, IoU: {m['iou']:.5g}"
         else:
             m = {"chamfer": float("nan"), "iou": float("nan")}
             metrics_line = ""
-        chamfer_history[iter-1] = m["chamfer"]
-        iou_history[iter-1] = m["iou"]
+        chamfer_history[epoch-1] = m["chamfer"]
+        iou_history[epoch-1] = m["iou"]
         with metrics_path.open("a", encoding="utf-8") as f:
-            f.write(f"{iter},{losses[0].item():.8g},{m['chamfer']:.8g},{m['iou']:.8g}\n")
+            f.write(f"{epoch},{losses[0].item():.8g},{m['chamfer']:.8g},{m['iou']:.8g}\n")
 
         loss_summary = ", ".join([f"{loss:.5g}" for loss in losses.detach().cpu().tolist()])
         node_count = sum(len(sdf.nodes) for sdf in sdfs)/len(sdfs)
-        print(f"Generation {iter}/{cfg.train.n_iter} -- Species: {species_count}, Avg Nodes: {node_count:.5g}, Simpson's Index: {simpson_index(population, species_populations):.5g}, Top {cfg.report.summary_count} species:\nLoss: {loss_summary}{metrics_line}\n")
-        loss_history[iter-1,:losses.numel()] = losses.detach().cpu().numpy()
-        if colors is not None:
-            color_history[iter-1,:losses.numel()] = colors.detach().cpu().numpy()
+        print(f"Generation {epoch}/{cfg.train.n_iter} -- Species: {species_count}, Avg Nodes of Top: {node_count:.5g}, Simpson's Index: {simpson_index(population, species_populations):.5g}, Top {cfg.report.summary_count} species:\nLoss: {loss_summary}{metrics_line}\n")
+        loss_history[epoch-1,:losses.numel()] = losses.detach().cpu().numpy()
 
-        if iter % cfg.report.plot_every == 0 or iter == cfg.train.n_iter:
-            plot_loss(iter)
-            plot_metrics(iter)
+        color_history[epoch-1,:losses.numel()] = colors.detach().cpu().numpy()
+
+        if epoch % cfg.report.plot_every == 0 or epoch == cfg.train.n_iter:
+            plot_loss(epoch)
+            plot_metrics(epoch)
             
-        if cfg.report.save_every and iter % cfg.report.save_every == 0: # null disables intermediate model files
-            write_model_files(iter, sdfs)
+        if cfg.report.save_every and epoch % cfg.report.save_every == 0: # null disables intermediate model files
+            write_model_files(epoch, sdfs)
 
 
-    def plot_loss(iter: int):
-        y = loss_history[:iter]
-        x = np.repeat(np.arange(iter)[:,None], cfg.report.summary_count, axis=(1))
-        rgb = color_history[:iter]
+    def plot_loss(epoch: int):
+        y = loss_history[:epoch]
+        x = np.repeat(np.arange(epoch)[:,None], cfg.report.summary_count, axis=(1))
+        rgb = color_history[:epoch]
 
         fig, ax = plt.subplots(figsize=(10, 6))
         ax.scatter(
@@ -138,7 +125,7 @@ def run(shape: str, run_dir: Path):
         ax.set_yscale("log")
         ax.set_xlabel("Epoch")
         ax.set_ylabel("Loss")
-        ax.set_title(f"Population Loss History (Epoch {iter}/{cfg.train.n_iter})")
+        ax.set_title(f"Population Loss History (Epoch {epoch}/{cfg.train.n_iter})")
         ax.grid(True, which="both", linestyle="--", alpha=0.3)
 
         fig.savefig(fig_path, dpi=150, bbox_inches="tight")
@@ -147,28 +134,28 @@ def run(shape: str, run_dir: Path):
         print("Loss plot updated.")
 
     
-    def plot_metrics(iter: int):
-        done = ~np.isnan(iou_history[:iter]) # generations where metrics were computed
-        x = np.arange(1, iter + 1)[done]
+    def plot_metrics(epoch: int):
+        done = ~np.isnan(iou_history[:epoch]) # generations where metrics were computed
+        x = np.arange(1, epoch + 1)[done]
         fig, (ax_cd, ax_iou) = plt.subplots(1, 2, figsize=(14, 5))
-        ax_cd.plot(x, chamfer_history[:iter][done], marker=".")
+        ax_cd.plot(x, chamfer_history[:epoch][done], marker=".")
         ax_cd.set_yscale("log")
         ax_cd.set_xlabel("Epoch")
         ax_cd.set_ylabel("Chamfer distance")
         ax_cd.set_title("Best individual: Chamfer distance")
         ax_cd.grid(True, which="both", linestyle="--", alpha=0.3)
-        ax_iou.plot(x, iou_history[:iter][done], marker=".")
+        ax_iou.plot(x, iou_history[:epoch][done], marker=".")
         ax_iou.set_ylim(0, 1)
         ax_iou.set_xlabel("Epoch")
         ax_iou.set_ylabel("IoU")
         ax_iou.set_title("Best individual: IoU")
         ax_iou.grid(True, linestyle="--", alpha=0.3)
-        fig.suptitle(f"Metrics (Epoch {iter}/{cfg.train.n_iter})")
+        fig.suptitle(f"Metrics (Epoch {epoch}/{cfg.train.n_iter})")
         fig.savefig(metrics_fig_path, dpi=150, bbox_inches="tight")
         plt.close(fig)
 
-    def write_model_files(iter: int | str, sdfs: list[SDF]):
-        output_path = models_path/f"iter_{iter}"
+    def write_model_files(epoch: int | str, sdfs: list[SDF]):
+        output_path = models_path/f"iter_{epoch}"
         output_path.mkdir(parents=True, exist_ok=True)
 
         for i, sdf in enumerate(sdfs):
@@ -187,11 +174,6 @@ def run(shape: str, run_dir: Path):
 
     extent = (0.5*(verts.amax(dim=1) - verts.amin(dim=1))).max().item() # largest half-width of the target's bounding box
     population = Population(
-        std = cfg.init.std*extent,
-        p_add = cfg.init.p_add,
-        min_nodes = cfg.init.min_nodes,
-        max_nodes = cfg.init.max_nodes,
-        func_weights = cfg.init.func_weights,
         extent = extent,
         device = device,
         dtype = dtype
@@ -200,19 +182,17 @@ def run(shape: str, run_dir: Path):
     population.train(verts, callback, normals)
 
     if cfg.output.steps > 0 and cfg.output.top_k > 0:
-        population.refine_top(
-            verts,
-            normals
-        )
-        refined_sdfs = [
+        population.refine_top(verts, normals)
+        
+    best_sdfs = [
         population.get_individual(i)
-            for i in range(min(cfg.output.top_k, len(population.population)))
-        ]
-        write_model_files("final_refined", refined_sdfs)
-        final_metrics = [metrics(sdf) for sdf in refined_sdfs]
-        for i, m in enumerate(final_metrics):
-            print(f"Refined sdf-{i + 1} -- Chamfer: {m['chamfer']:.5g}, IoU: {m['iou']:.5g}")
-        with (run_dir/"final_refined_metrics.json").open("w", encoding="utf-8") as f:
-            json.dump(final_metrics, f, indent=4)
+        for i in range(min(cfg.output.top_k, len(population.population)))
+    ]
+    write_model_files("final_output", best_sdfs)
+    final_metrics = [metrics(sdf) for sdf in best_sdfs]
+    for i, m in enumerate(final_metrics):
+        print(f"Final sdf-{i + 1} -- Chamfer: {m['chamfer']:.5g}, IoU: {m['iou']:.5g}")
+    with (run_dir/"final_metrics.json").open("w", encoding="utf-8") as f:
+        json.dump(final_metrics, f, indent=4)
 
     return population

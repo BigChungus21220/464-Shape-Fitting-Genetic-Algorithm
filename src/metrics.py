@@ -77,8 +77,7 @@ class ShapeMetrics:
         self.resolution = resolution
         
         with torch.random.fork_rng():
-            dummy_normals = torch.zeros(tris.shape[0], 3, device=device, dtype=dtype)
-            self.target_surface, _ = resample_mesh(tris, dummy_normals, surface_samples)
+            self.target_surface, _ = resample_mesh(tris, None, surface_samples)
 
             lo = torch.tensor(self.lower, device=device, dtype=dtype)
             hi = torch.tensor(self.upper, device=device, dtype=dtype)
