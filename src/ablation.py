@@ -27,14 +27,14 @@ out_base.mkdir(parents=True, exist_ok=True)
 
 # list of modifications to the base config for each ablation study
 ablations: list[tuple[str, dict[str, Any]]] = [
-    #("base", {}),
-    #("no_resample", {
-    #    "preproc": { "resample": None }
-    #}),
-    #("no_smoothing", {
-    #    "init": { "do_smoothing": False },
-    #    "loss": { "smoothing_weight": 0.0 }
-    #}),
+    ("base", {}),
+    ("no_resample", {
+        "preproc": { "resample": None }
+    }),
+    ("no_smoothing", {
+        "init": { "do_smoothing": False },
+        "loss": { "smoothing_weight": 0.0 }
+    }),
     *[
         (f"no_class_{name}", {
             "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(len(SDF_FUNCS))] }
