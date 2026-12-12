@@ -36,8 +36,9 @@ def sdUnion(d1: torch.Tensor, d2: torch.Tensor, k: torch.Tensor) -> torch.Tensor
 def fusedSdUnion(acc: torch.Tensor, d: torch.Tensor, s: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
     """sdUnion with a sign applied for iteritive addition / subtraction"""
     sa = s*acc
-    h = torch.clamp(0.5 + 0.5*(d - sa)/k, 0.0, 1.0)
-    return s*(d + h*(sa - d) - k*h*(1.0 - h))
+    ka = torch.abs(k).clamp(min=1e-6)
+    h = torch.square(torch.clip(ka - torch.abs(sa - d), min=0))
+    return s*torch.minimum(sa, d) - h/(4*ka)
 
 
 # https://iquilezles.org/articles/distfunctions/

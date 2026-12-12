@@ -279,7 +279,7 @@ class PopulationBatch:
         """
         # centeral distances normal estimate
         V = verts.shape[1]
-        eps = 1e-5
+        eps = 1e-3
         
         eye = torch.eye(3, device=self.device, dtype=self.dtype).view(3, 1, 1, 3) * eps
         # (1, 4*V, 3): base points + 3 axis-shifted copies in one contiguous pass
@@ -288,7 +288,7 @@ class PopulationBatch:
         all_sdfs = self.evaluate_sdf(pts)          # (B, 4*V)
         sdf0 = all_sdfs[:, :V]                     # (B, V)
         grads = (all_sdfs[:, V:].view(-1, 3, V) - sdf0.unsqueeze(1)).permute(0, 2, 1) / eps
-        return sdf0, F.normalize(grads, p=2, dim=-1)
+        return sdf0, F.normalize(grads, p=2, dim=-1, eps=1e-8)
     
     
     def evaluate_loss(
@@ -612,15 +612,16 @@ class Population:
         Returns the loss of each individual on input verts. Not differentible.
         (1, V, 3) -> (P,)
         """
-        use_normal = cfg.loss.normal_weight > 0.0
-        if use_normal and target_normals is None:
-            raise ValueError("target_normals required for normal_weight > 0.")
-        
-        losses = torch.empty((len(self.population),), device=self.device, dtype=self.dtype)
-        
-        batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
-        for batch in batches:
-            losses[batch.indivs] = batch.evaluate_loss(verts, target_normals)
+        with torch.no_grad():
+            use_normal = cfg.loss.normal_weight > 0.0
+            if use_normal and target_normals is None:
+                raise ValueError("target_normals required for normal_weight > 0.")
+            
+            losses = torch.empty((len(self.population),), device=self.device, dtype=self.dtype)
+            
+            batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
+            for batch in batches:
+                losses[batch.indivs] = batch.evaluate_loss(verts, target_normals)
         return losses
 
 
