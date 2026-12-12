@@ -210,6 +210,12 @@ class PopulationBatch:
         self.smooth_weights = 1.0 / num_ops[self.node_to_batch]        # (K,)
         self.smooth_weights[self.offsets] = 0.0
         
+        # cast anything which will need conversion at some point now
+        self.charbonnier_eps = torch.tensor(cfg.loss.charbonnier_eps, device=self.device, dtype=self.dtype)
+        self.normal_weight = torch.tensor(cfg.loss.normal_weight, device=self.device, dtype=self.dtype)
+        self.smoothing_weight = torch.tensor(cfg.loss.smoothing_weight, device=self.device, dtype=self.dtype)
+        self.node_count_mul = 1 + cfg.loss.node_count_weight*self.node_counts
+        
     
     def evaluate_sdf(self, verts: torch.Tensor) -> torch.Tensor:
         """
@@ -308,7 +314,7 @@ class PopulationBatch:
         # loss calculation
         
         # sdf loss
-        batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, cfg.loss.charbonnier_eps), dim=1)
+        batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, self.charbonnier_eps), dim=1)
         
         # normal alignment loss
         if use_normal:
@@ -316,7 +322,7 @@ class PopulationBatch:
             assert(indiv_normals is not None) # python type checkers are doodoo
 
             normal_error = torch.mean(1.0 - (indiv_normals*target_normals).sum(dim=-1), dim=1)
-            batch_loss += cfg.loss.normal_weight*normal_error
+            batch_loss += self.normal_weight*normal_error
         
                     
         # smoothing regularization
@@ -325,10 +331,10 @@ class PopulationBatch:
             indiv_smooth = torch.zeros(B, device=self.device, dtype=self.dtype).index_add(
                 0, self.node_to_batch, weighted_k
             )
-            batch_loss += cfg.loss.smoothing_weight * indiv_smooth
+            batch_loss += self.smoothing_weight * indiv_smooth
 
         # node count regularization
-        batch_loss *= 1 + cfg.loss.node_count_weight*self.node_counts
+        batch_loss *= self.node_count_mul
 
         if backward:
             batch_loss.sum().backward()

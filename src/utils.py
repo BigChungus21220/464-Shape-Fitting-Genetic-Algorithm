@@ -1,11 +1,8 @@
 import torch
-# silent fail on unsupported
-import torch._dynamo.config
-torch._dynamo.config.suppress_errors = True
 
 # idk why @torch.compile doesn't work here, but this should do the same thing
 @torch.compile(fullgraph=True)
-def charbonnier_loss(value: torch.Tensor, eps: float):
+def charbonnier_loss(value: torch.Tensor, eps: torch.Tensor):
     return torch.sqrt(torch.square(value) + eps**2) - eps
 
 def unique_indices(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

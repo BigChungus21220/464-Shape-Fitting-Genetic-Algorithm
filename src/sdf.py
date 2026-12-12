@@ -3,9 +3,6 @@
 from collections.abc import Callable
 import torch
 import inspect
-# silent fail on unsupported
-import torch._dynamo.config
-torch._dynamo.config.suppress_errors = True
 
 from utils import norm, norm2, dot, cat
 

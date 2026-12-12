@@ -7,7 +7,6 @@ from datetime import datetime
 import shutil
 import pstats
 import cProfile
-import os
 
 from config import cfg
 from train import run
