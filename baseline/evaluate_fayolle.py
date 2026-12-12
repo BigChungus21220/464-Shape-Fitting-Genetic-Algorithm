@@ -144,6 +144,7 @@ class FayolleSDF:
         self.tree, self.prim_map = tree, prim_map
         self.cmin, self.cmax = cmin, cmax
         self._eval = eval_csg_node
+        self.color = torch.zeros(1)  # reconstruct_sdf only uses this for dtype/device
 
     def _np_sdf(self, x: np.ndarray) -> np.ndarray:
         X, Y, Z = x[:, 0], x[:, 1], x[:, 2]

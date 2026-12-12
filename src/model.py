@@ -1,5 +1,5 @@
 # crossover / mutation operators, gene definitions
-
+from __future__ import annotations
 import math
 from dataclasses import dataclass
 from collections.abc import Callable
@@ -10,7 +10,7 @@ import isoext as ix
 
 from config import cfg
 from sdf import sdUnion, sdBox, SdfType, SDF_FUNCS
-from utils import quat_random, quat_multiply, quat_apply, quat_from_matrix, unique_indices, charbonnier_loss
+from utils import quat_random, quat_multiply, quat_apply, quat_from_matrix, unique_indices, charbonnier_loss, quat_to_matrix
 
 # functions taking a (B, V, 3) tensor of sample points, and n_params (B, 1, 1) tensors of input params returning a (B, V) tensor
 # function, n_params pairs
@@ -79,7 +79,6 @@ class SDFNode(ix.sdf.SDFProtocol):
             raise ValueError(f"No function matching type '{obj['type']}'")
         dev = torch.device(device)
         
-        id = torch.tensor(obj["id"], device=dev, dtype=dtype)
         rotation = torch.tensor(obj["rotation"], device=dev, dtype=dtype)
         translation = torch.tensor(obj["translation"], device=dev, dtype=dtype)
         inflate = torch.tensor(obj["inflate"], device=dev, dtype=dtype)
@@ -133,6 +132,262 @@ class SDF(ix.sdf.SDFProtocol):
         )
 
 
+@dataclass
+class PopulationBatch:
+    """A batch on individuals from a population"""
+    # B: batch size
+    # K: batch node count
+    
+    device: torch.device
+    dtype: torch.dtype
+    
+    # references back to the population
+    indivs: torch.Tensor # (B,) B -> P, indices of individuals in population
+    indivs_cpu: list[int]
+    nodes: torch.Tensor # (K,) K -> N, indices of nodes in population
+    
+    
+    node_to_batch: torch.Tensor # (K,) K -> B
+    node_counts: torch.Tensor # (B,)
+    offsets: torch.Tensor # (B,) B -> K, Offset to the first node of individual i within the batch
+    active_per_step: list[int] # active_per_step[i] = number of individuals with > i nodes
+
+    func_ids: torch.Tensor
+    signs: torch.Tensor
+    
+    # these fields can be modified
+    rotations: torch.Tensor
+    translations: torch.Tensor
+    inflates: torch.Tensor
+    smoothings: torch.Tensor
+    params: torch.Tensor
+    
+    func_groups: list[tuple[SdfType, int, torch.Tensor]]
+    # function, n_params, group
+    group_inv_perm: torch.Tensor
+    # (K,) K -> K, ungroups func_groups
+    
+    smooth_weights: torch.Tensor 
+    # (K,) correction weights to apply when taking smoothing loss
+    
+    def __init__(self, pop: Population, batch: list[int]):
+        _counts_cpu = pop.node_counts.cpu().tolist()
+        self.device = pop.device
+        self.dtype = pop.dtype
+        
+        self.indivs_cpu = sorted(batch, key=lambda i: _counts_cpu[i], reverse=True)
+        self.indivs = torch.tensor(self.indivs_cpu, device=self.device, dtype=torch.int64)
+        self.nodes = torch.cat([pop.population[i] for i in self.indivs_cpu])
+        
+        self.node_counts = pop.node_counts[self.indivs]
+        self.offsets = torch.cumsum(F.pad(self.node_counts[:-1], (1, 0)), dim=0)
+        self.node_to_batch = torch.repeat_interleave(
+            torch.arange(len(self.indivs_cpu), device=pop.device),
+            self.node_counts,
+        )
+        
+        max_bcount = cast(int, self.node_counts.max().item())
+        self.active_per_step = [sum(c > i for c in self.node_counts.tolist()) for i in range(1, max_bcount)]
+        
+        self.func_ids = pop.func_ids[self.nodes]
+        self.rotations = pop.rotations[self.nodes]
+        self.translations = pop.translations[self.nodes]
+        self.inflates = pop.inflates[self.nodes]
+        self.smoothings = pop.smoothings[self.nodes]
+        self.signs = pop.signs[self.nodes]
+        self.params = pop.params[self.nodes]
+        
+        self.func_groups = []
+        permute = []
+        for f_id, (func, n_params, _) in enumerate(SDF_FUNCS):
+            group = (self.func_ids == f_id).nonzero(as_tuple=True)[0]
+            if group.numel() > 0:
+                self.func_groups.append((func, n_params, group))
+                permute.append(group)
+        self.group_inv_perm = torch.argsort(torch.cat(permute, dim=0))
+        
+        num_ops = (self.node_counts - 1).clamp_min(1).to(self.dtype)  # (B,)
+        self.smooth_weights = 1.0 / num_ops[self.node_to_batch]        # (K,)
+        self.smooth_weights[self.offsets] = 0.0
+        
+    
+    def evaluate_sdf(self, verts: torch.Tensor) -> torch.Tensor:
+        """
+        Evaluates the sdf of each individual in a batch at verts.
+
+        Args:
+            verts (torch.Tensor): (1, V, 3) sample points
+
+        Returns:
+            sdfs (B, V)
+        """
+
+        rot = quat_to_matrix(self.rotations.squeeze(1))
+        transformed = torch.matmul(rot, verts.transpose(1, 2)).transpose(1, 2) - self.translations  # (K, V, 3)
+
+        group_evals = [
+            func(transformed[batch_nodes], *self.params[batch_nodes, :n_params].unbind(1))
+            for (func, n_params, batch_nodes) in self.func_groups
+        ]
+        node_sdfs = torch.cat(group_evals, dim=0)[self.group_inv_perm]
+
+        inflated_sdfs = node_sdfs - self.inflates.abs()
+
+        # step over all indiv nodes at once
+        
+        # evaluates only on the nodes which still have nodes remaining to evaluate
+        active = inflated_sdfs[self.offsets]  # (B, V)
+        R_prev = active.shape[0]
+        finished: list[torch.Tensor] = []
+
+        for i, R in enumerate(self.active_per_step, start=1):
+            if R < R_prev:
+                finished.append(active[R:])
+                active = active[:R]
+                R_prev = R
+
+            step_offsets = self.offsets[:R] + i
+            s = self.signs[step_offsets]
+            k = self.smoothings[step_offsets]
+            sdf = inflated_sdfs[step_offsets]
+
+            active = s * sdUnion(s * active, sdf, k)
+
+        finished.append(active)
+        indiv_sdfs = torch.cat(finished[::-1], dim=0)
+
+        return indiv_sdfs
+    
+    
+    def evaluate_sdf_normals(self, verts: torch.Tensor):
+        """
+        Evaluates the sdf and normals of each individual in a batch at verts.
+
+        Args:
+            verts (torch.Tensor): (1, V, 3) sample points
+
+        Returns:
+            sdfs (B, V), normals (B,V,3)
+        """
+        
+        # (3, 1, V, 3) basis tangents for x, y, z
+        tangents = (
+            torch.eye(3, device=self.device, dtype=self.dtype)
+            .view(3, 1, 1, 3)
+            .expand(3, 1, verts.shape[1], 3)
+        )
+
+        def single_jvp(tangent: torch.Tensor):
+            return torch.func.jvp(self.evaluate_sdf, (verts,), (tangent,))  # type: ignore
+
+        indiv_sdfs_3, grads_3 = torch.vmap(single_jvp)(tangents)  # (3, B, V), (3, B, V)
+        grads = grads_3.permute(1, 2, 0)  # (B, V, 3)
+        return indiv_sdfs_3[0], F.normalize(grads, p=2, dim=-1)
+    
+    
+    def evaluate_loss(
+        self,
+        verts: torch.Tensor,
+        target_normals: torch.Tensor | None = None,
+        backward: bool = False
+    ) -> torch.Tensor:
+        """
+        Returns the loss of each individual on input verts
+        (1, V, 3) -> (P,)
+        """
+        use_normal = cfg.loss.normal_weight > 0.0
+
+        B = len(self.indivs_cpu)
+
+        if use_normal:
+            indiv_sdfs, indiv_normals = self.evaluate_sdf_normals(verts)
+        else:
+            indiv_normals = None
+            indiv_sdfs = self.evaluate_sdf(verts)
+
+        # loss calculation
+        
+        # sdf loss
+        batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, cfg.loss.charbonnier_eps), dim=1)
+        
+        # normal alignment loss
+        if use_normal:
+            assert(target_normals is not None)
+            assert(indiv_normals is not None) # python type checkers are doodoo
+
+            normal_error = torch.mean(1.0 - (indiv_normals*target_normals).sum(dim=-1), dim=1)
+            batch_loss += cfg.loss.normal_weight*normal_error
+        
+                    
+        # smoothing regularization
+        if cfg.loss.smoothing_weight > 0:
+            weighted_k = self.smoothings.squeeze(-1).abs() * self.smooth_weights
+            indiv_smooth = torch.zeros(B, device=self.device, dtype=self.dtype).index_add(
+                0, self.node_to_batch, weighted_k
+            )
+            batch_loss += cfg.loss.smoothing_weight * indiv_smooth
+
+        # node count regularization
+        batch_loss *= 1 + cfg.loss.node_count_weight*self.node_counts
+
+        if backward:
+            batch_loss.sum().backward()
+        return batch_loss.detach()
+
+
+    def grad_desc(
+        self,
+        verts: torch.Tensor,
+        steps: int,
+        lr: float,
+        normals: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """
+        Runs Adam on the continuous tensors listed in GRAD_DESC_FIELDS, keeping updates per individual only if loss improves.
+        Returns updated losses.
+        """
+
+        saved = {n: getattr(self, n).detach().clone() for n in GRAD_DESC_FIELDS}
+        tensors = [getattr(self, n) for n in GRAD_DESC_FIELDS]
+
+        for t in tensors:
+            t.requires_grad_(True)
+        opt = torch.optim.Adam(tensors, lr=lr, fused=(self.device.type == "cuda"))
+
+        start_losses: torch.Tensor | None = None
+        for step in range(steps):
+            opt.zero_grad(set_to_none=True)
+            losses = self.evaluate_loss(verts, normals, backward=True)
+            if step == 0:
+                start_losses = losses.clone()
+
+            for t in tensors:
+                if t.grad is not None:
+                    t.grad.nan_to_num_(0.0, posinf=0.0, neginf=0.0)
+
+            opt.step()
+            with torch.no_grad():
+                self.rotations.copy_(F.normalize(self.rotations, p=2, dim=-1))
+
+        assert start_losses is not None
+
+        for t in tensors:
+            t.requires_grad_(False)
+            t.grad = None
+
+        # Accept-if-better per candidate
+        with torch.no_grad():
+            final = self.evaluate_loss(verts, normals, backward=False)
+            worse = ~(final <= start_losses)            # NaN counts as worse
+            node_worse = worse[self.node_to_batch]      # (N,)
+
+            for n in GRAD_DESC_FIELDS:
+                getattr(self, n)[node_worse] = saved[n][node_worse]
+
+            kept = torch.where(worse, start_losses, final)
+
+        return kept
+
 
 class Population:
     # P: population size
@@ -182,11 +437,7 @@ class Population:
                 # grad evals the final loss to decide which updates to keep, so we may as well reuse it
                 loss = self.grad_desc(verts, cfg.train.refine.refine_steps, cfg.train.refine.refine_lr, normals)
             else:
-                batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
-                if cfg.loss.normal_weight > 0:
-                    loss = self.evaluate(verts, batches, normals).clamp_max(1e20)
-                else:
-                    loss = self.evaluate(verts, batches).clamp_max(1e20)
+                loss = self.evaluate_loss(verts, normals).clamp_max(1e20)
             
             # ranking based fitness
             order = torch.argsort(loss, descending=False, stable=True)
@@ -217,9 +468,6 @@ class Population:
             self.mutate(keep_count=keep.numel())
             if cfg.train.targeted:
                 self.mutate_structure(verts, normals, keep_count=keep.numel())
-                
-            # todo: enforce that first nodes have positive sign
-            # todo: evaluate if theres a better way to handle population updates, rather than crossovers and mutation each shuffling stuff around individually
     
     
     def update_species(self, fitness_order: torch.Tensor, colors: torch.Tensor):
@@ -300,6 +548,15 @@ class Population:
         self.signs[node_slice] = node.sign
         self.params[node_slice, :n_params] = node.params
 
+
+    def merge_batch(self, batch: PopulationBatch):
+        """Combines a batch back into the population"""
+        
+        self.rotations[batch.nodes] = batch.rotations
+        self.translations[batch.nodes] = batch.translations
+        self.inflates[batch.nodes] = batch.inflates
+        self.smoothings[batch.nodes] = batch.smoothings
+        self.params[batch.nodes] = batch.params
     
     def __init__(self, 
             extent: float,
@@ -339,154 +596,24 @@ class Population:
         self.params = torch.normal(0.0, mut_std, (N, MAX_PARAMS, 1, 1), device=self.device, dtype=self.dtype)
 
 
-    def _fold_batch(
-        self,
-        indiv_idx: torch.Tensor,
-        verts: torch.Tensor,
-        per_indiv_verts: bool = False
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """
-        Evaluates the sdf of each individual in a batch at verts.
-
-        Args:
-            indiv_idx (torch.Tensor): (B,) population indices of the batch
-            verts (torch.Tensor): (1, V, 3) shared points, or (B, V, 3) per individual if `per_indiv_verts`
-            per_indiv_verts (bool): whether each individual gets its own copy of the points
-
-        Returns:
-            indiv_sdfs (B, V), bnodes (K,) batch node -> N, bcounts (B,), boffsets (B,) individual -> batch node
-        """
-
-        V = verts.shape[1]
-        indivs = [self.population[i] for i in indiv_idx.tolist()]  # B -> (I -> N)
-
-        bnodes = torch.cat(indivs)  # K -> N
-        bcounts = self.node_counts[indiv_idx]  # (B,)
-        boffsets = torch.cumsum(F.pad(bcounts[:-1], (1, 0)), dim=0)  # B -> K
-        max_bcount = cast(int, bcounts.max().item())
-
-        U = bnodes.numel()
-        func_ids = self.func_ids[bnodes]  # (U,)
-
-        node_verts = verts.repeat_interleave(bcounts, dim=0) if per_indiv_verts else verts  # (K, V, 3) or (1, V, 3)
-
-        transformed = quat_apply(self.rotations[bnodes], node_verts) - self.translations[bnodes]  # (U, V, 3)
-
-        node_sdfs = torch.empty((U, V), device=self.device, dtype=self.dtype)  # (U, V)
-        for f_id, (func, n_params, _) in enumerate(SDF_FUNCS):
-            local_idx = (func_ids == f_id).nonzero(as_tuple=True)[0]  # H -> U
-            if local_idx.numel() == 0:
-                continue
-
-            node_idx = bnodes[local_idx]  # H -> N
-            params = self.params[node_idx, :n_params].unbind(1)  # n_params x (H, 1, 1)
-            samples = transformed[local_idx]  # (H, V, 3)
-            node_sdfs[local_idx] = func(samples, *params)  # (H, V)
-
-        inflated_sdfs = node_sdfs - self.inflates[bnodes].abs()
-
-        # step over all indiv nodes at once
-        first_idx = boffsets
-        indiv_sdfs = inflated_sdfs[first_idx]  # (B, V)
-
-        for i in range(1, max_bcount):
-            valid_idx = (i < bcounts).nonzero(as_tuple=True)[0]  # B -> R
-            step_offsets = boffsets[valid_idx] + i  # R -> K
-            node_idx = bnodes[step_offsets]  # R -> N
-            s = self.signs[node_idx]
-            k = self.smoothings[node_idx]
-            sdf_idx = step_offsets
-            sdf = inflated_sdfs[sdf_idx]  # (R, V)
-
-            updated = s * sdUnion(s * indiv_sdfs[valid_idx], sdf, k)
-            indiv_sdfs = indiv_sdfs.index_copy(0, valid_idx, updated)
-
-        return indiv_sdfs, bnodes, bcounts, boffsets
-
-
-    def evaluate(
+    def evaluate_loss(
         self,
         verts: torch.Tensor,
-        batches: list[torch.Tensor],
-        target_normals: torch.Tensor | None = None,
-        backward: bool = False
+        target_normals: torch.Tensor | None = None
     ) -> torch.Tensor:
         """
-        Returns the loss of each individual on input verts
+        Returns the loss of each individual on input verts. Not differentible.
         (1, V, 3) -> (P,)
         """
         use_normal = cfg.loss.normal_weight > 0.0
         if use_normal and target_normals is None:
             raise ValueError("target_normals required for normal_weight > 0.")
         
-        V = verts.shape[1]
         losses = torch.empty((len(self.population),), device=self.device, dtype=self.dtype)
-
-        with torch.set_grad_enabled(backward or use_normal):
-            for indiv_idx in batches:  # B -> P
-                B = indiv_idx.shape[0]
-
-                if use_normal:
-                    # Independent (B, V, 3) input per individual so autograd does not sum across B
-                    batch_verts = verts.expand(B, V, 3).clone().requires_grad_(True)
-                    indiv_sdfs, bnodes, bcounts, boffsets = self._fold_batch(indiv_idx, batch_verts, per_indiv_verts=True)
-                else:
-                    batch_verts = None
-                    indiv_sdfs, bnodes, bcounts, boffsets = self._fold_batch(indiv_idx, verts)
-
-                #####################
-                # loss calculations #
-                #####################
-                
-                # sdf loss
-                batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, cfg.loss.charbonnier_eps), dim=1)
-                
-                # normal alignment loss
-                if use_normal:
-                    assert(target_normals is not None)
-                    assert(batch_verts is not None)
-                    
-                    grads = torch.autograd.grad(
-                        outputs=indiv_sdfs,
-                        inputs=batch_verts,
-                        grad_outputs=torch.ones_like(indiv_sdfs),
-                        create_graph=backward,
-                        retain_graph=backward,
-                    )[0]  # (B, V, 3)
-
-                    grad_norm = torch.sqrt(torch.sum(torch.square(grads), dim=-1) + 1e-12)  # (B, V)
-                    normals = grads / grad_norm.unsqueeze(-1)
-                    normal_error = torch.mean(1.0 - (normals*target_normals).sum(dim=-1), dim=1)
-                    batch_loss += cfg.loss.normal_weight*normal_error
-                
-                # smoothing regularization
-                if cfg.loss.smoothing_weight > 0:
-                    batch_indiv = torch.repeat_interleave(
-                        torch.arange(B, device=self.device, dtype=torch.int64), bcounts
-                    )
-
-                    # Effective smoothing per node (root node at boffsets[b] is never used in sdUnion)
-                    node_k = self.smoothings[bnodes].squeeze(-1)  # (K,)
-                    active_mask = torch.ones_like(node_k, dtype=torch.bool)
-                    active_mask[boffsets] = False
-                    active_k = torch.where(active_mask, node_k, 0.0)
-
-                    num_ops = (bcounts - 1).clamp_min(1).to(self.dtype)  # (B,)
-                    indiv_smooth = (
-                        torch.zeros(B, device=self.device, dtype=self.dtype)
-                        .index_add(0, batch_indiv, active_k.abs())
-                        / num_ops
-                    )
-
-                    batch_loss += cfg.loss.smoothing_weight*indiv_smooth
-
-                # node count regularization
-                batch_loss *= 1 + cfg.loss.node_count_weight*bcounts
-
-                if backward:
-                    batch_loss.sum().backward()
-                losses[indiv_idx] = batch_loss.detach()
-
+        
+        batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
+        for batch in batches:
+            losses[batch.indivs] = batch.evaluate_loss(verts, target_normals)
         return losses
 
 
@@ -503,52 +630,18 @@ class Population:
         Returns updated losses.
         """
         batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
+        
+        loss = torch.empty(len(self.population), device=self.device, dtype=self.dtype)
+        for batch in batches:
+            loss[batch.indivs] = batch.grad_desc(verts, steps, lr, normals)
+            self.merge_batch(batch)
 
-        saved = {n: getattr(self, n).detach().clone() for n in GRAD_DESC_FIELDS}
-        tensors = [getattr(self, n) for n in GRAD_DESC_FIELDS]
-
-        for t in tensors:
-            t.requires_grad_(True)
-        opt = torch.optim.Adam(tensors, lr=lr, fused=(self.device.type == "cuda"))
-
-        start_losses: torch.Tensor | None = None
-        for step in range(steps):
-            opt.zero_grad(set_to_none=True)
-            losses = self.evaluate(verts, batches, normals, backward=True)
-            if step == 0:
-                start_losses = losses.clone()
-
-            for t in tensors:
-                if t.grad is not None:
-                    t.grad.nan_to_num_(0.0, posinf=0.0, neginf=0.0)
-
-            opt.step()
-            with torch.no_grad():
-                self.rotations.copy_(F.normalize(self.rotations, p=2, dim=-1))
-
-        assert start_losses is not None
-
-        for t in tensors:
-            t.requires_grad_(False)
-            t.grad = None
-
-        # Accept-if-better per candidate
-        with torch.no_grad():
-            final = self.evaluate(verts, batches, normals, backward=False)
-            worse = ~(final <= start_losses)            # NaN counts as worse
-            node_worse = worse[self.node_to_indiv]      # (N,)
-
-            for n in GRAD_DESC_FIELDS:
-                getattr(self, n)[node_worse] = saved[n][node_worse]
-
-            kept = torch.where(worse, start_losses, final)
-
-        return kept
+        return loss
 
 
     def refine_top(self, verts: torch.Tensor, normals: torch.Tensor | None = None):
         """Keeps only the top_k lowest-loss individuals and runs deep gradient descent on them."""
-        losses = self.evaluate(verts, self.gen_batches(cfg.setup.max_nodes_per_batch), normals)
+        losses = self.evaluate_loss(verts, normals)
         self._select(torch.topk(losses, k=min(cfg.output.top_k, losses.numel()), largest=False).indices)
 
         losses = self.grad_desc(verts, cfg.output.steps, cfg.output.lr, normals)
@@ -744,9 +837,9 @@ class Population:
         out = torch.empty((A, V), device=self.device, dtype=self.dtype)
         row_of = {i: r for r, i in enumerate(indivs.tolist())}
         with torch.no_grad():
-            for indiv_idx in self.gen_batches(cfg.setup.max_nodes_per_batch, indivs=list(row_of)):
-                sdfs, _, _, _ = self._fold_batch(indiv_idx, verts)
-                rows = torch.tensor([row_of[i] for i in indiv_idx.tolist()], device=self.device, dtype=torch.int64)
+            for batch in self.gen_batches(cfg.setup.max_nodes_per_batch, indivs=list(row_of)):
+                sdfs = batch.evaluate_sdf(verts)
+                rows = torch.tensor([row_of[i] for i in batch.indivs_cpu], device=self.device, dtype=torch.int64)
                 out[rows] = sdfs
         return out
 
@@ -915,13 +1008,13 @@ class Population:
         self._mutate_colors(torch.cat([add_indivs, del_indivs]))
 
 
-    def gen_batches(self, k: int, indivs: list[int] | None = None) -> list[torch.Tensor]:
+    def gen_batches(self, k: int, indivs: list[int] | torch.Tensor | None = None) -> list[PopulationBatch]:
         """
         Greedily packs individuals into batches of at most `k` total nodes, breaking ties by minimum combined function types.
-        Packs only `indivs` if given, otherwise the whole population.
+        Packs only `indivs` if given, otherwise the whole population. Batches are sorted descending by node count.
         """
         P = len(self.population)
-        members = list(range(P)) if indivs is None else indivs
+        members = list(range(P)) if indivs is None else (indivs if isinstance(indivs, list) else indivs.tolist())
         counts_cpu = self.node_counts.cpu().tolist()
         funcs_cpu = self.func_ids.cpu().tolist()
 
@@ -934,7 +1027,7 @@ class Population:
             pop_func_masks[i] = mask
 
         unassigned = set(members)
-        batches: list[torch.Tensor] = []
+        batches: list[PopulationBatch] = []
 
         while unassigned:
             seed = min(unassigned, key=lambda i: (pop_func_masks[i].bit_count(), -counts_cpu[i]))
@@ -968,6 +1061,6 @@ class Population:
                 group_nodes += counts_cpu[best_cand]
                 group_func_mask |= pop_func_masks[best_cand]
 
-            batches.append(torch.tensor(batch, device=self.device, dtype=torch.int64))
+            batches.append(PopulationBatch(self, batch))
 
         return batches
