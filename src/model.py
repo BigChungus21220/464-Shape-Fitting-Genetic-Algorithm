@@ -100,7 +100,7 @@ class SDF(ix.sdf.SDFProtocol):
         sdf = self.nodes[0](p_flat)
         for i in range(1, len(self.nodes)):
             node = self.nodes[i]
-            sdf = fusedSdUnion(sdf, node(p_flat), node.sign, node.smoothing)
+            sdf = fusedSdUnion(sdf, node(p_flat), node.sign.contiguous(), node.smoothing.contiguous())
        
         return sdf.reshape(p.shape[:-1])
     
@@ -256,8 +256,8 @@ class PopulationBatch:
             active = fusedSdUnion(
                 active, 
                 inflated_sdfs[step_offsets], 
-                self.signs[step_offsets], 
-                self.smoothings[step_offsets]
+                self.signs[step_offsets].contiguous(), 
+                self.smoothings[step_offsets].contiguous()
             )
 
         finished.append(active)

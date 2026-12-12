@@ -3,6 +3,9 @@
 from collections.abc import Callable
 import torch
 import inspect
+import torch._dynamo.config
+torch._dynamo.config.fail_on_cache_limit_hit = False
+torch._dynamo.config.cache_size_limit = 32
 
 from utils import norm, norm2, dot, cat
 
@@ -38,7 +41,7 @@ def fusedSdUnion(acc: torch.Tensor, d: torch.Tensor, s: torch.Tensor, k: torch.T
     sa = s*acc
     ka = torch.abs(k).clamp(min=1e-6)
     h = torch.square(torch.clip(ka - torch.abs(sa - d), min=0.0))
-    return s*torch.minimum(sa, d) - h/(4.0*ka)
+    return s*(torch.minimum(sa, d) - h/(4.0*ka))
 
 
 # https://iquilezles.org/articles/distfunctions/

@@ -1,4 +1,7 @@
 import torch
+import torch._dynamo.config
+torch._dynamo.config.fail_on_cache_limit_hit = False
+torch._dynamo.config.cache_size_limit = 32
 
 @torch.compile(fullgraph=True, dynamic=True)
 def charbonnier_loss(value: torch.Tensor, eps: torch.Tensor | float) -> torch.Tensor:
