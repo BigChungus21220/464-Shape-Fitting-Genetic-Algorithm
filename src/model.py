@@ -301,43 +301,44 @@ class PopulationBatch:
         Returns the loss of each individual on input verts
         (1, V, 3) -> (P,)
         """
-        use_normal = cfg.loss.normal_weight > 0.0
+        with torch.set_grad_enabled(backward):
+            use_normal = cfg.loss.normal_weight > 0.0
 
-        B = len(self.indivs_cpu)
+            B = len(self.indivs_cpu)
 
-        if use_normal:
-            indiv_sdfs, indiv_normals = self.evaluate_sdf_normals(verts)
-        else:
-            indiv_normals = None
-            indiv_sdfs = self.evaluate_sdf(verts)
+            if use_normal:
+                indiv_sdfs, indiv_normals = self.evaluate_sdf_normals(verts)
+            else:
+                indiv_normals = None
+                indiv_sdfs = self.evaluate_sdf(verts)
 
-        # loss calculation
-        
-        # sdf loss
-        batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, self.charbonnier_eps), dim=1)
-        
-        # normal alignment loss
-        if use_normal:
-            assert(target_normals is not None)
-            assert(indiv_normals is not None) # python type checkers are doodoo
+            # loss calculation
+            
+            # sdf loss
+            batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, self.charbonnier_eps), dim=1)
+            
+            # normal alignment loss
+            if use_normal:
+                assert(target_normals is not None)
+                assert(indiv_normals is not None) # python type checkers are doodoo
 
-            normal_error = torch.mean(1.0 - (indiv_normals*target_normals).sum(dim=-1), dim=1)
-            batch_loss += self.normal_weight*normal_error
-        
-                    
-        # smoothing regularization
-        if cfg.loss.smoothing_weight > 0:
-            weighted_k = self.smoothings.squeeze(-1).abs() * self.smooth_weights
-            indiv_smooth = torch.zeros(B, device=self.device, dtype=self.dtype).index_add(
-                0, self.node_to_batch, weighted_k
-            )
-            batch_loss += self.smoothing_weight * indiv_smooth
+                normal_error = torch.mean(1.0 - (indiv_normals*target_normals).sum(dim=-1), dim=1)
+                batch_loss += self.normal_weight*normal_error
+            
+                        
+            # smoothing regularization
+            if cfg.loss.smoothing_weight > 0:
+                weighted_k = self.smoothings.squeeze(-1).abs() * self.smooth_weights
+                indiv_smooth = torch.zeros(B, device=self.device, dtype=self.dtype).index_add(
+                    0, self.node_to_batch, weighted_k
+                )
+                batch_loss += self.smoothing_weight * indiv_smooth
 
-        # node count regularization
-        batch_loss *= self.node_count_mul
+            # node count regularization
+            batch_loss *= self.node_count_mul
 
-        if backward:
-            batch_loss.sum().backward()
+            if backward:
+                batch_loss.sum().backward()
         return batch_loss.detach()
 
 

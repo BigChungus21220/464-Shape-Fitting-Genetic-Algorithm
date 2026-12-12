@@ -1,7 +1,7 @@
 import torch
 
 # idk why @torch.compile doesn't work here, but this should do the same thing
-@torch.compile(fullgraph=True)
+@torch.compile(fullgraph=True, dynamic=True)
 def charbonnier_loss(value: torch.Tensor, eps: torch.Tensor):
     return torch.sqrt(torch.square(value) + eps**2) - eps
 

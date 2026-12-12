@@ -9,7 +9,7 @@ from utils import norm, norm2, dot, cat
 SdfType = Callable[..., torch.Tensor]
 
 
-@torch.compile(fullgraph=True)
+@torch.compile(fullgraph=True, dynamic=True)
 def sdPoint(p: torch.Tensor):
     """
     (B,V,3) -> (B,V)
@@ -23,27 +23,27 @@ def sdPoint(p: torch.Tensor):
 # Copyright © 2018 Inigo Quilez
 # Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-@torch.compile(fullgraph=True)
+@torch.compile(fullgraph=True, dynamic=True)
 def sdUnion(d1: torch.Tensor, d2: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
     """
     (B,V), (B,V), (B,1) -> (B,V)
     """
-    ka = torch.abs(k).clamp(min=1e-6)
+    ka = torch.abs(k).clamp(min=1e-4)
     h = torch.square(torch.clip(ka - torch.abs(d1 - d2), min=0))
     return torch.minimum(d1, d2) - h/(4*ka)
 
-@torch.compile(fullgraph=True)
+@torch.compile(fullgraph=True, dynamic=True)
 def fusedSdUnion(acc: torch.Tensor, d: torch.Tensor, s: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
     """sdUnion with a sign applied for iteritive addition / subtraction"""
     sa = s*acc
-    ka = torch.abs(k).clamp(min=1e-6)
+    ka = torch.abs(k).clamp(min=1e-4)
     h = torch.square(torch.clip(ka - torch.abs(sa - d), min=0))
     return s*torch.minimum(sa, d) - h/(4*ka)
 
 
 # https://iquilezles.org/articles/distfunctions/
 
-@torch.compile(fullgraph=True)
+@torch.compile(fullgraph=True, dynamic=True)
 def sdBox(p: torch.Tensor, h: torch.Tensor, w: torch.Tensor, l: torch.Tensor):
     """
     (B,V,3), (B,1,1), (B,1,1), (B,1,1) -> (B,V)
@@ -54,7 +54,7 @@ def sdBox(p: torch.Tensor, h: torch.Tensor, w: torch.Tensor, l: torch.Tensor):
     return res.squeeze(-1)
 
 # modified from sdCappedTorus
-@torch.compile(fullgraph=True)
+@torch.compile(fullgraph=True, dynamic=True)
 def sdRingSegment(p: torch.Tensor, theta: torch.Tensor, r: torch.Tensor):
     """
     (B,V,3), (B,1,1), (B,1,1) -> (B,V)
@@ -71,7 +71,7 @@ def sdRingSegment(p: torch.Tensor, theta: torch.Tensor, r: torch.Tensor):
     return res.squeeze(-1)
 
 # modified from sdVerticalCapsule
-@torch.compile(fullgraph=True)
+@torch.compile(fullgraph=True, dynamic=True)
 def sdSegment(p: torch.Tensor, h: torch.Tensor):
     """
     (B,V,3), (B,1,1) -> (B,V)
@@ -80,7 +80,7 @@ def sdSegment(p: torch.Tensor, h: torch.Tensor):
     p2[:,:,1:2] -= torch.clip(p[:,:,1:2], torch.zeros_like(h), torch.abs(h))
     return norm(p2).squeeze(-1)
 
-@torch.compile(fullgraph=True)
+@torch.compile(fullgraph=True, dynamic=True)
 def sdCappedCylinder(p: torch.Tensor, r: torch.Tensor, h: torch.Tensor):
     """
     (B,V,3), (B,1,1), (B,1,1) -> (B,V)
@@ -89,7 +89,7 @@ def sdCappedCylinder(p: torch.Tensor, r: torch.Tensor, h: torch.Tensor):
     res = torch.clip(torch.amax(d, dim=-1, keepdim=True), max=0) + norm(torch.clip(d, min=0))
     return res.squeeze(-1)
 
-@torch.compile(fullgraph=True)
+@torch.compile(fullgraph=True, dynamic=True)
 def sdCappedCone(p: torch.Tensor, h: torch.Tensor, r1: torch.Tensor, r2: torch.Tensor):
     """
     (B,V,3), (B,1,1), (B,1,1), (B,1,1) -> (B,V)
