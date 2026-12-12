@@ -1,5 +1,7 @@
 import torch
 
+# idk why @torch.compile doesn't work here, but this should do the same thing
+@torch.jit.script
 def charbonnier_loss(value: torch.Tensor, eps: float):
     return torch.sqrt(torch.square(value) + eps**2) - eps
 
@@ -47,11 +49,21 @@ def quat_apply(quat: torch.Tensor, vec: torch.Tensor) -> torch.Tensor:
         Rotated vectors of shape (..., 3).
     """
     
-    xyz = quat[..., :3]
-    w = quat[..., 3:]
-    
-    t = 2*torch.linalg.cross(xyz, vec, dim=-1)
-    return vec + w*t + torch.linalg.cross(xyz, t, dim=-1)
+    qx, qy, qz, qw = quat.unbind(-1)
+    vx, vy, vz = vec.unbind(-1)
+
+    # t = 2 * (q_xyz x v)
+    tx = 2.0 * (qy * vz - qz * vy)
+    ty = 2.0 * (qz * vx - qx * vz)
+    tz = 2.0 * (qx * vy - qy * vx)
+
+    # v + w * t + (q_xyz x t)
+    ox = vx + qw * tx + (qy * tz - qz * ty)
+    oy = vy + qw * ty + (qz * tx - qx * tz)
+    oz = vz + qw * tz + (qx * ty - qy * tx)
+
+    return torch.stack((ox, oy, oz), dim=-1)
+
 
 def quat_multiply(q1: torch.Tensor, q2: torch.Tensor) -> torch.Tensor:
     """
@@ -72,6 +84,7 @@ def quat_multiply(q1: torch.Tensor, q2: torch.Tensor) -> torch.Tensor:
     z = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
     return torch.stack((x, y, z, w), dim=-1)
 
+
 def quat_random(batch_size: int, max_angle: float, device: torch.device | str, dtype: torch.dtype = torch.float32) -> torch.Tensor:
     """
     Generates random quaternions (uniform in angle applied)
@@ -85,6 +98,29 @@ def quat_random(batch_size: int, max_angle: float, device: torch.device | str, d
     q = quat_from_axis_angle(axis, theta)
 
     return q.unsqueeze(1)
+
+@torch.compile
+def quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
+    """
+    Converts quaternions to 3x3 rotation matrices. In programming convention (x,y,z,w).
+    
+    Args:
+        quat (Tensor): (..., 4)
+    Returns:
+        Rotation matrices (..., 3, 3).
+    """
+    # q: (..., 4) in (x, y, z, w) format
+    x, y, z, w = q.unbind(-1)
+    xx, yy, zz = x * x, y * y, z * z
+    xy, xz, yz = x * y, x * z, y * z
+    wx, wy, wz = w * x, w * y, w * z
+
+    return torch.stack([
+        1 - 2 * (yy + zz),     2 * (xy - wz),     2 * (xz + wy),
+            2 * (xy + wz), 1 - 2 * (xx + zz),     2 * (yz - wx),
+            2 * (xz - wy),     2 * (yz + wx), 1 - 2 * (xx + yy),
+    ], dim=-1).reshape(*q.shape[:-1], 3, 3)
+
 
 def quat_from_matrix(m: torch.Tensor) -> torch.Tensor:
     """
@@ -111,10 +147,12 @@ def quat_from_matrix(m: torch.Tensor) -> torch.Tensor:
     q = torch.gather(candidates, -2, branch[..., None, None].expand(*branch.shape, 1, 4)).squeeze(-2)
     return torch.nn.functional.normalize(q, p=2, dim=-1)
 
+
 def quat_from_axis_angle(axis: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
     """axis: (..., 3) unit vector, angle: (..., 1) radians -> (..., 4) (x,y,z,w)."""
     half = 0.5*angle
     return torch.cat([axis*torch.sin(half), torch.cos(half)], dim=-1)
+
 
 def quat_between_vectors(v_from: torch.Tensor, v_to: torch.Tensor) -> torch.Tensor:
     """Shortest rotation q such that quat_apply(q, v_from) == v_to. Inputs: (..., 3) unit vectors."""

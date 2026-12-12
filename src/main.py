@@ -4,7 +4,9 @@ import argparse
 from pathlib import Path
 from datetime import datetime
 import shutil
-from torch.profiler import profile, ProfilerActivity
+import pstats
+import cProfile
+import os
 
 from config import cfg
 from train import run
@@ -43,10 +45,17 @@ def main():
         profile_path = Path(args.profile)
         profile_path.mkdir(exist_ok=True, parents=True)
         
-        with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], with_stack=True,) as prof:
-            run(shape=shape, run_dir=run_dir)
-        prof.export_stacks(args.profile / "cuda_stack.txt", metric="self_cuda_time_total")
-        prof.export_stacks(args.profile / "cpu_stack.txt", metric="self_cpu_time_total")
+        profiler = cProfile.Profile(builtins=False)
+        profiler.enable()
+
+        run(shape=shape, run_dir=run_dir)
+
+        profiler.disable()
+
+        stats = pstats.Stats(profiler)
+        stats.sort_stats(pstats.SortKey.CUMULATIVE)
+
+        stats.dump_stats(profile_path / "output.prof")
         
     else:
         run(shape=shape, run_dir=run_dir)

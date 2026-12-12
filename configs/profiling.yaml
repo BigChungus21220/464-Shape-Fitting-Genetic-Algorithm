@@ -2,8 +2,8 @@
 ---
 preproc:
   resample: # struct or null to use original vertices
-    area: 250 # num vertices to sample from surface
-    edges: 250 # number of vertices to sample from edges
+    area: 100 # num vertices to sample from surface
+    edges: 100 # number of vertices to sample from edges
     edge_bias: 2
   padding: 0.05 # percent padding to add to reconstruction bounds
 
@@ -23,8 +23,8 @@ init:
   func_weights: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 
 train:
-  n_iter: 5
-  pop_size: 500
+  n_iter: 25
+  pop_size: 250
   mut_p: 0.1
   convert_p: 0.2
   mut_std: 0.05
@@ -52,11 +52,11 @@ loss:
   charbonnier_eps: 0.001
 
 setup:
-  max_nodes_per_batch: 2048
+  max_nodes_per_batch: 1024
   device: cuda # cuda, cpu, or null
   seed: null # int or null
 
 output:
   top_k: 5
-  steps: 300
+  steps: 5
   lr: 1.0e-2
