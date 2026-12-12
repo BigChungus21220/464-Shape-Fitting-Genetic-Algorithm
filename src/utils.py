@@ -1,7 +1,10 @@
 import torch
+# silent fail on unsupported
+import torch._dynamo.config
+torch._dynamo.config.suppress_errors = True
 
 # idk why @torch.compile doesn't work here, but this should do the same thing
-@torch.jit.script
+@torch.compile(fullgraph=True)
 def charbonnier_loss(value: torch.Tensor, eps: float):
     return torch.sqrt(torch.square(value) + eps**2) - eps
 
@@ -32,7 +35,7 @@ def dot(x: torch.Tensor, y: torch.Tensor):
     """
     return torch.sum(x*y, dim=-1, keepdim=True)
 
-def cat(*args: torch.Tensor):
+def cat(args: list[torch.Tensor]):
     """
     (...,Ni)... -> (...,sum(Ni))
     """
@@ -99,7 +102,6 @@ def quat_random(batch_size: int, max_angle: float, device: torch.device | str, d
 
     return q.unsqueeze(1)
 
-@torch.compile
 def quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
     """
     Converts quaternions to 3x3 rotation matrices. In programming convention (x,y,z,w).

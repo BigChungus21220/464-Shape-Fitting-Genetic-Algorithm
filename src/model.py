@@ -9,7 +9,7 @@ import torch.nn.functional as F
 import isoext as ix
 
 from config import cfg
-from sdf import sdUnion, sdBox, SdfType, SDF_FUNCS
+from sdf import sdUnion, sdBox, SdfType, SDF_FUNCS, fusedSdUnion
 from utils import quat_random, quat_multiply, quat_apply, quat_from_matrix, unique_indices, charbonnier_loss, quat_to_matrix
 
 # functions taking a (B, V, 3) tensor of sample points, and n_params (B, 1, 1) tensors of input params returning a (B, V) tensor
@@ -247,11 +247,13 @@ class PopulationBatch:
                 R_prev = R
 
             step_offsets = self.offsets[:R] + i
-            s = self.signs[step_offsets]
-            k = self.smoothings[step_offsets]
-            sdf = inflated_sdfs[step_offsets]
 
-            active = s * sdUnion(s * active, sdf, k)
+            active = fusedSdUnion(
+                active, 
+                inflated_sdfs[step_offsets], 
+                self.signs[step_offsets], 
+                self.smoothings[step_offsets]
+            )
 
         finished.append(active)
         indiv_sdfs = torch.cat(finished[::-1], dim=0)
@@ -269,20 +271,18 @@ class PopulationBatch:
         Returns:
             sdfs (B, V), normals (B,V,3)
         """
+        # centeral distances normal estimate
+        V = verts.shape[1]
+        eps = 1e-5
         
-        # (3, 1, V, 3) basis tangents for x, y, z
-        tangents = (
-            torch.eye(3, device=self.device, dtype=self.dtype)
-            .view(3, 1, 1, 3)
-            .expand(3, 1, verts.shape[1], 3)
-        )
+        eye = torch.eye(3, device=self.device, dtype=self.dtype).view(3, 1, 1, 3) * eps
+        # (1, 4*V, 3): base points + 3 axis-shifted copies in one contiguous pass
+        pts = torch.cat([verts, (verts.unsqueeze(0) + eye).reshape(1, 3 * V, 3)], dim=1)
 
-        def single_jvp(tangent: torch.Tensor):
-            return torch.func.jvp(self.evaluate_sdf, (verts,), (tangent,))  # type: ignore
-
-        indiv_sdfs_3, grads_3 = torch.vmap(single_jvp)(tangents)  # (3, B, V), (3, B, V)
-        grads = grads_3.permute(1, 2, 0)  # (B, V, 3)
-        return indiv_sdfs_3[0], F.normalize(grads, p=2, dim=-1)
+        all_sdfs = self.evaluate_sdf(pts)          # (B, 4*V)
+        sdf0 = all_sdfs[:, :V]                     # (B, V)
+        grads = (all_sdfs[:, V:].view(-1, 3, V) - sdf0.unsqueeze(1)).permute(0, 2, 1) / eps
+        return sdf0, F.normalize(grads, p=2, dim=-1)
     
     
     def evaluate_loss(
@@ -557,6 +557,7 @@ class Population:
         self.inflates[batch.nodes] = batch.inflates
         self.smoothings[batch.nodes] = batch.smoothings
         self.params[batch.nodes] = batch.params
+    
     
     def __init__(self, 
             extent: float,
