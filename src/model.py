@@ -100,8 +100,7 @@ class SDF(ix.sdf.SDFProtocol):
         sdf = self.nodes[0](p_flat)
         for i in range(1, len(self.nodes)):
             node = self.nodes[i]
-
-            sdf = node.sign*sdUnion(node.sign*sdf, node(p_flat), node.smoothing)
+            sdf = fusedSdUnion(sdf, node(p_flat), node.sign, node.smoothing)
        
         return sdf.reshape(p.shape[:-1])
     

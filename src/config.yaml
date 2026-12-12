@@ -16,7 +16,7 @@ report:
 
 init:
   std: 0.1
-  min_nodes: 10
+  min_nodes: 5
   max_nodes: 30
   do_smoothing: true
   p_add: 0.95
@@ -46,13 +46,13 @@ train:
     refine_lr: 1.0e-2
 
 loss:
-  normal_weight: 0.00005
-  smoothing_weight: 0.005
-  node_count_weight: 0.01 # loss *= 1 + node_count_weight*node_count
+  normal_weight: 0.01
+  smoothing_weight: 0.01
+  node_count_weight: 0.03 # loss *= 1 + node_count_weight*node_count
   charbonnier_eps: 0.001
 
 setup:
-  max_nodes_per_batch: 4096
+  max_nodes_per_batch: 8192
   device: cuda # cuda, cpu, or null
   seed: null # int or null
 

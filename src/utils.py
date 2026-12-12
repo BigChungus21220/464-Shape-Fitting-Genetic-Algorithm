@@ -38,6 +38,7 @@ def cat(args: list[torch.Tensor]):
     """
     return torch.cat(args, dim=-1)
 
+@torch.compile(fullgraph=True, dynamic=True)
 def quat_apply(quat: torch.Tensor, vec: torch.Tensor) -> torch.Tensor:
     """
     Rotate 3D vectors by unit quaternions. In programming convention (x,y,z,w).
