@@ -207,14 +207,14 @@ class PopulationBatch:
         self.group_inv_perm = torch.argsort(torch.cat(permute, dim=0))
         
         num_ops = (self.node_counts - 1).clamp_min(1).to(self.dtype)  # (B,)
-        self.smooth_weights = 1.0 / num_ops[self.node_to_batch]        # (K,)
+        self.smooth_weights = 1.0/num_ops[self.node_to_batch]        # (K,)
         self.smooth_weights[self.offsets] = 0.0
         
         # cast anything which will need conversion at some point now
         self.charbonnier_eps = torch.tensor(cfg.loss.charbonnier_eps, device=self.device, dtype=self.dtype)
         self.normal_weight = torch.tensor(cfg.loss.normal_weight, device=self.device, dtype=self.dtype)
         self.smoothing_weight = torch.tensor(cfg.loss.smoothing_weight, device=self.device, dtype=self.dtype)
-        self.node_count_mul = 1 + cfg.loss.node_count_weight*self.node_counts
+        self.node_count_mul = 1.0 + cfg.loss.node_count_weight*self.node_counts
         
     
     def evaluate_sdf(self, verts: torch.Tensor) -> torch.Tensor:

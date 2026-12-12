@@ -28,17 +28,17 @@ def sdUnion(d1: torch.Tensor, d2: torch.Tensor, k: torch.Tensor) -> torch.Tensor
     """
     (B,V), (B,V), (B,1) -> (B,V)
     """
-    ka = torch.abs(k).clamp(min=1e-4)
-    h = torch.square(torch.clip(ka - torch.abs(d1 - d2), min=0))
-    return torch.minimum(d1, d2) - h/(4*ka)
+    ka = torch.abs(k).clamp(min=1e-6)
+    h = torch.square(torch.clip(ka - torch.abs(d1 - d2), min=0.0))
+    return torch.minimum(d1, d2) - h/(4.0*ka)
 
 @torch.compile(fullgraph=True, dynamic=True)
 def fusedSdUnion(acc: torch.Tensor, d: torch.Tensor, s: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
     """sdUnion with a sign applied for iteritive addition / subtraction"""
     sa = s*acc
-    ka = torch.abs(k).clamp(min=1e-4)
-    h = torch.square(torch.clip(ka - torch.abs(sa - d), min=0))
-    return s*torch.minimum(sa, d) - h/(4*ka)
+    ka = torch.abs(k).clamp(min=1e-6)
+    h = torch.square(torch.clip(ka - torch.abs(sa - d), min=0.0))
+    return s*torch.minimum(sa, d) - h/(4.0*ka)
 
 
 # https://iquilezles.org/articles/distfunctions/
@@ -50,7 +50,7 @@ def sdBox(p: torch.Tensor, h: torch.Tensor, w: torch.Tensor, l: torch.Tensor):
     """
     b = cat([h,w,l])
     q = torch.abs(p) - torch.abs(b)
-    res = norm(torch.clip(q, min=0)) + torch.clip(torch.amax(q, dim=-1, keepdim=True), max=0)
+    res = norm(torch.clip(q, min=0.0)) + torch.clip(torch.amax(q, dim=-1, keepdim=True), max=0)
     return res.squeeze(-1)
 
 # modified from sdCappedTorus
@@ -62,12 +62,12 @@ def sdRingSegment(p: torch.Tensor, theta: torch.Tensor, r: torch.Tensor):
     px = torch.abs(p[:,:,0:1])
     py = p[:,:,1:2]
     
-    half_theta = torch.clip(torch.abs(theta), max=2.0*torch.pi)/2
+    half_theta = torch.clip(torch.abs(theta), max=2.0*torch.pi)/2.0
     c = torch.cos(half_theta)
     s = torch.sin(half_theta)
     k = torch.where(px*c > py*s, px*s + py*c, norm(p[:,:,:2]))
     q = norm2(p) + r*r - 2.0*torch.abs(r)*k
-    res = torch.sqrt(q.clamp_min(0))
+    res = torch.sqrt(q.clamp_min(0.0))
     return res.squeeze(-1)
 
 # modified from sdVerticalCapsule
@@ -101,8 +101,8 @@ def sdCappedCone(p: torch.Tensor, h: torch.Tensor, r1: torch.Tensor, r2: torch.T
     k1 = cat([r2a, ha])
     k2 = cat([r2a-r1a, 2.0*ha])
     ca = cat([q[:,:,0:1] - torch.minimum(q[:,:,0:1], torch.where(q[:,:,1:2] < 0.0, r1a, r2a)), torch.abs(q[:,:,1:2]) - ha])
-    cb = q - k1 + k2*torch.clip(dot(k1-q, k2)/norm2(k2), 0, 1)
-    s = torch.where((cb[:,:,0:1] < 0) & (ca[:,:,1:2] < 0), -1, 1)
+    cb = q - k1 + k2*torch.clip(dot(k1-q, k2)/norm2(k2).clamp_min(1e-6), 0.0, 1.0)
+    s = torch.where((cb[:,:,0:1] < 0.0) & (ca[:,:,1:2] < 0.0), -1.0, 1.0)
     res = s*torch.sqrt(torch.minimum(norm2(ca), norm2(cb)))
     return res.squeeze(-1)
 

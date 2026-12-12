@@ -1,9 +1,9 @@
 import torch
 
-# idk why @torch.compile doesn't work here, but this should do the same thing
 @torch.compile(fullgraph=True, dynamic=True)
-def charbonnier_loss(value: torch.Tensor, eps: torch.Tensor):
-    return torch.sqrt(torch.square(value) + eps**2) - eps
+def charbonnier_loss(value: torch.Tensor, eps: torch.Tensor | float) -> torch.Tensor:
+    eps_t = torch.as_tensor(eps, device=value.device, dtype=value.dtype)
+    return (torch.hypot(value, eps_t) - eps_t).clamp_min(0.0)
 
 def unique_indices(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """
@@ -115,9 +115,9 @@ def quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
     wx, wy, wz = w * x, w * y, w * z
 
     return torch.stack([
-        1 - 2 * (yy + zz),     2 * (xy - wz),     2 * (xz + wy),
-            2 * (xy + wz), 1 - 2 * (xx + zz),     2 * (yz - wx),
-            2 * (xz - wy),     2 * (yz + wx), 1 - 2 * (xx + yy),
+        1.0 - 2.0 * (yy + zz),     2.0 * (xy - wz),     2.0 * (xz + wy),
+            2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz),     2.0 * (yz - wx),
+            2.0 * (xz - wy),     2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy),
     ], dim=-1).reshape(*q.shape[:-1], 3, 3)
 
 
