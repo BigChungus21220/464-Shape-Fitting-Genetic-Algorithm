@@ -1,11 +1,11 @@
 # Aggregates ablation metrics into one csv table per model.
-# python src/ablation_tables.py [--root ablations] [--trial 0] [--timestamp earliest|latest]
+# python src/ablation_tables.py [--root ablations] [--trial 0] [--timestamp earliest|latest] [-n N]
 #
 # Reads, for every <root>/<test>/<trial>/<model>/<timestamp>/ folder:
-#   metrics.csv                  -> chamfer-base, iou-base (last row that is not nan)
-#   final_refined_metrics.json   -> chamfer-refined, iou-refined, best-refined-index
-#   final_pruned_metrics.json    -> chamfer-pruned, iou-pruned, best-pruned-index
-# and writes <out-dir>/<run time>/<model>.csv with one row per test.
+#   final_refined_metrics.json   -> chamfer-refined, iou-refined
+#   final_pruned_metrics.json    -> chamfer-pruned, iou-pruned
+# Each value is the arithmetic mean over the entries of the json (the first N if -n is given).
+# Writes <out-dir>/<run time>/<model>.csv with one row per test.
 
 import argparse
 import csv
@@ -14,13 +14,7 @@ import math
 from datetime import datetime
 from pathlib import Path
 
-FIELDS = [
-    "trial",
-    "chamfer-base", "iou-base",
-    "chamfer-refined", "iou-refined",
-    "chamfer-pruned", "iou-pruned",
-    "best-refined-index", "best-pruned-index",
-]
+FIELDS = ["trial", "chamfer-unpruned", "iou-unpruned", "chamfer-pruned", "iou-pruned"]
 
 
 def is_finite(x) -> bool:
@@ -56,23 +50,6 @@ def find_runs(root: Path, trial: int, which: str) -> dict[str, list[tuple[str, P
 
 # ---------------------------------------------------------------- reading metrics
 
-def read_base_metrics(run_dir: Path) -> dict | None:
-    """Chamfer and iou from the last row of metrics.csv where both are present (not nan)."""
-    path = run_dir/"metrics.csv"
-    if not path.exists():
-        return None
-    last = None
-    with path.open(newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            try:
-                chamfer, iou = float(row["chamfer"]), float(row["iou"])
-            except ValueError: # empty or malformed cell
-                continue
-            if is_finite(chamfer) and is_finite(iou):
-                last = {"chamfer": chamfer, "iou": iou}
-    return last
-
-
 def read_metrics_json(path: Path) -> list[dict | None] | None:
     """Reads a final_*_metrics.json list, or None if the file does not exist."""
     if not path.exists():
@@ -81,36 +58,37 @@ def read_metrics_json(path: Path) -> list[dict | None] | None:
         return json.load(f)
 
 
-def best_by_chamfer(entries: list[dict | None] | None) -> tuple[int, dict] | None:
-    """(index, entry) of the entry with the lowest chamfer; its own iou goes with it.
+def mean_metrics(entries: list[dict | None] | None, n: int | None = None) -> tuple[float, float, int] | None:
+    """(mean chamfer, mean iou, entries used) over the first n entries (all if n is None), or None if none are usable.
 
-    Missing (null) entries and non-finite chamfer values are ignored.
+    Null entries and entries with a non-finite chamfer or iou are skipped, so both means cover the same models.
     """
-    valid = [(i, e) for i, e in enumerate(entries or []) if e and is_finite(e.get("chamfer"))]
-    return min(valid, key=lambda pair: pair[1]["chamfer"]) if valid else None
+    used = [e for e in (entries or [])[:n] if e and is_finite(e.get("chamfer")) and is_finite(e.get("iou"))]
+    if not used:
+        return None
+    return sum(e["chamfer"] for e in used)/len(used), sum(e["iou"] for e in used)/len(used), len(used)
 
 
 # ---------------------------------------------------------------- table rows
 
-def build_row(label: str, run_dir: Path) -> dict:
+def build_row(label: str, run_dir: Path, n: int | None) -> dict:
     """One table row for a run. Metrics that cannot be found are left empty."""
     row = {field: "" for field in FIELDS}
     row["trial"] = label
 
-    base = read_base_metrics(run_dir)
-    if base is None:
-        print(f"  {label}: no usable metrics.csv in {run_dir}")
-    else:
-        row["chamfer-base"], row["iou-base"] = base["chamfer"], base["iou"]
-
-    for name in ("refined", "pruned"):
-        best = best_by_chamfer(read_metrics_json(run_dir/f"final_{name}_metrics.json"))
-        if best is None:
-            print(f"  {label}: no usable final_{name}_metrics.json in {run_dir}")
+    for pair in (("unpruned","final_metrics.json"), ("pruned","final_pruned_metrics.json"),):
+        name = pair[0]
+        entry = pair[1]
+        entries = read_metrics_json(run_dir/f"{entry}")
+        result = mean_metrics(entries, n)
+        if result is None:
+            print(f"  {label}: no usable {entry} in {run_dir}")
             continue
-        index, entry = best
-        row[f"chamfer-{name}"], row[f"iou-{name}"] = entry["chamfer"], entry["iou"]
-        row[f"best-{name}-index"] = index # position in the json list; the matching file is sdf-<index + 1>
+        chamfer, iou, used = result
+        row[f"chamfer-{name}"], row[f"iou-{name}"] = chamfer, iou
+        total = len((entries or [])[:n])
+        if used < total:
+            print(f"  {label}: {name} mean uses {used} of {total} entries (the rest are null or not finite)")
 
     return row
 
@@ -129,8 +107,11 @@ def main():
     parser.add_argument("--root", default="ablations", help="folder containing one subfolder per ablation test")
     parser.add_argument("--trial", type=int, default=0, help="trial number to read from every test")
     parser.add_argument("--timestamp", choices=["earliest", "latest"], default="earliest", help="which run to use when a model has several")
+    parser.add_argument("-n", "--first-n", type=int, default=None, help="average only the first N entries of each metrics json (default: all)")
     parser.add_argument("-o", "--out-dir", default="output/ablation_tables", help="base output dir; each run writes to <out-dir>/<timestamp>/")
     args = parser.parse_args()
+    if args.first_n is not None and args.first_n < 1:
+        parser.error("--first-n must be at least 1")
 
     runs = find_runs(Path(args.root), args.trial, args.timestamp)
     if not runs:
@@ -142,7 +123,7 @@ def main():
 
     for model, model_runs in sorted(runs.items()):
         print(f"{model}: {len(model_runs)} tests")
-        rows = [build_row(f"{model}-{test}", run_dir) for test, run_dir in model_runs]
+        rows = [build_row(f"{model}-{test}", run_dir, args.first_n) for test, run_dir in model_runs]
         write_table(out_dir/f"{model}.csv", rows)
 
     print(f"Tables written to {out_dir}")

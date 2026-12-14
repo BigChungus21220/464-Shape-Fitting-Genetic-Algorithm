@@ -1,23 +1,15 @@
-"""Greedy SDF node pruning by training loss.
-
-Drops nodes whose removal does not raise the loss by more than a small tolerance.
-The loss is the one Population.evaluate computes, minus the smoothing and node
-count regularization terms, so pieces that the fitness function cannot see
-(disconnected pieces, needles away from the target samples) are removed.
-"""
+"""Greedy SDF node pruning by training loss."""
 
 import math
 from collections.abc import Callable
-
 import torch
-
 from config import cfg
 from model import SDF
 from utils import charbonnier_loss
 
 
 def sdf_loss_no_regularization(sdf: SDF, verts: torch.Tensor, normals: torch.Tensor | None) -> float:
-    """Loss of one SDF on the target samples (verts, normals: (1, V, 3)).
+    """Loss of one SDF on the target samples (verts, normals: (1, V, 3)) without the regularization terms in.
 
     Matches Population.evaluate without the smoothing and node count terms.
     """
@@ -45,8 +37,7 @@ def prune_nodes(
     """Removes nodes that do not contribute to the loss.
 
     A node is removed if the loss without it is <= baseline * (1 + tol). The
-    threshold is fixed against the *original* SDF, so total degradation is bounded
-    however many nodes are removed.
+    threshold is fixed against the original SDF
 
     Nodes are tried last to first (the most recently added are the likeliest junk),
     repeating up to max_passes times while removals keep succeeding. Node 0 is

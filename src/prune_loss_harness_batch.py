@@ -63,8 +63,8 @@ def main():
     targets: dict[tuple[str, str], tuple] = {} # (model, config text) -> preprocessed target and its metrics
     failures: list[tuple[Path, str]] = []
 
-    iter_dirs = sorted(d for root in args.roots for d in Path(root).glob("**/models/iter_final_refined"))
-    print(f"Found {len(iter_dirs)} iter_final_refined folders")
+    iter_dirs = sorted(d for root in args.roots for d in Path(root).glob("**/models/iter_final_output"))
+    print(f"Found {len(iter_dirs)} iter_final_output folders")
 
     for iter_dir in iter_dirs:
         run_dir = iter_dir.parents[1]
