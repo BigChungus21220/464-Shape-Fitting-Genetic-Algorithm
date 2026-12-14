@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 from pathlib import Path
 import json
 from metrics import ShapeMetrics
-
+import time
 from config import cfg
 from model import Population, SDF
 from mesh_utils import reconstruct_sdf, remove_double_sided, resample_mesh, resample_mesh_edges
@@ -61,6 +61,13 @@ def run(shape: str, run_dir: Path):
     with metrics_path.open("w", encoding="utf-8") as f:
         f.write("generation,loss,chamfer,iou\n")
 
+    print("Setting up runtime logging")
+    times_path = run_dir/"times.csv"
+    start = time.perf_counter()
+    with times_path.open("w", encoding="utf-8") as f:
+        f.write("generation,total time elapsed (seconds)\n")
+
+
 
     # tracking init
     loss_history = np.full((cfg.train.n_iter, cfg.report.summary_count), np.nan)
@@ -89,6 +96,7 @@ def run(shape: str, run_dir: Path):
             metrics_line = ""
         chamfer_history[epoch-1] = m["chamfer"]
         iou_history[epoch-1] = m["iou"]
+
         with metrics_path.open("a", encoding="utf-8") as f:
             f.write(f"{epoch},{losses[0].item():.8g},{m['chamfer']:.8g},{m['iou']:.8g}\n")
 
@@ -102,6 +110,12 @@ def run(shape: str, run_dir: Path):
         if epoch % cfg.report.plot_every == 0 or epoch == cfg.train.n_iter:
             plot_loss(epoch)
             plot_metrics(epoch)
+
+            current_time = time.perf_counter()
+            elapsed = current_time - start 
+            with times_path.open("a", encoding="utf-8") as f:
+                f.write(f"{epoch},{elapsed}\n")
+            
             
         if cfg.report.save_every and epoch % cfg.report.save_every == 0: # null disables intermediate model files
             write_model_files(epoch, sdfs)

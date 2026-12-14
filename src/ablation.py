@@ -20,7 +20,7 @@ base_config = Path("src/config.yaml")
 with base_config.open("r", encoding="utf-8") as f:
     base_cfg: dict[str, Any] = yaml.safe_load(f) or {}
 
-TRIALS = 3
+TRIALS = 1
 
 out_base = Path("ablations")
 out_base.mkdir(parents=True, exist_ok=True)
@@ -69,7 +69,6 @@ for k in range(TRIALS):
     for i, (name, modification) in enumerate(ablations):
         ablation_folder = out_base / name
         ablation_folder.mkdir(parents=True, exist_ok=True)
-
    
         trial_folder = model_folder = ablation_folder / str(k)
         trial_config = ablation_folder / "config.yaml"
