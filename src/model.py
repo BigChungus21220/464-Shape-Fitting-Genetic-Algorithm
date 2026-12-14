@@ -619,7 +619,7 @@ class Population:
             
             losses = torch.empty((len(self.population),), device=self.device, dtype=self.dtype)
             
-            batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
+            batches = self.gen_batches(cfg.setup.max_nodes_per_batch, l=cfg.setup.max_individuals_per_batch)
             for batch in batches:
                 losses[batch.indivs] = batch.evaluate_loss(verts, target_normals)
         return losses
@@ -637,7 +637,7 @@ class Population:
         deduplication, keeping updates per individual only if loss improves.
         Returns updated losses.
         """
-        batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
+        batches = self.gen_batches(cfg.setup.max_nodes_per_batch, l=cfg.setup.max_individuals_per_batch)
         
         loss = torch.empty(len(self.population), device=self.device, dtype=self.dtype)
         for batch in batches:
@@ -845,7 +845,7 @@ class Population:
         out = torch.empty((A, V), device=self.device, dtype=self.dtype)
         row_of = {i: r for r, i in enumerate(indivs.tolist())}
         with torch.no_grad():
-            for batch in self.gen_batches(cfg.setup.max_nodes_per_batch, indivs=list(row_of)):
+            for batch in self.gen_batches(cfg.setup.max_nodes_per_batch, indivs=list(row_of), l=cfg.setup.max_individuals_per_batch):
                 sdfs = batch.evaluate_sdf(verts)
                 rows = torch.tensor([row_of[i] for i in batch.indivs_cpu], device=self.device, dtype=torch.int64)
                 out[rows] = sdfs
@@ -1016,9 +1016,9 @@ class Population:
         self._mutate_colors(torch.cat([add_indivs, del_indivs]))
 
 
-    def gen_batches(self, k: int, indivs: list[int] | torch.Tensor | None = None) -> list[PopulationBatch]:
+    def gen_batches(self, k: int, indivs: list[int] | torch.Tensor | None = None, l: int | None = None) -> list[PopulationBatch]:
         """
-        Greedily packs individuals into batches of at most `k` total nodes, breaking ties by minimum combined function types.
+        Greedily packs individuals into batches of at most `k` total nodes, or `l` total individuals breaking ties by minimum combined function types.
         Packs only `indivs` if given, otherwise the whole population. Batches are sorted descending by node count.
         """
         P = len(self.population)
@@ -1045,13 +1045,12 @@ class Population:
             group_nodes = counts_cpu[seed]
             group_func_mask = pop_func_masks[seed]
 
-            while group_nodes < k and unassigned:
+            while group_nodes < k and unassigned and (l is None or len(batch) < l):
                 best_cand: int | None = None
                 best_key: tuple[int, int] | None = None
 
                 for cand in unassigned:
-                    new_total = group_nodes + counts_cpu[cand]
-                    if new_total > k:
+                    if group_nodes + counts_cpu[cand] > k:
                         continue
 
                     combined_types = (group_func_mask | pop_func_masks[cand]).bit_count()

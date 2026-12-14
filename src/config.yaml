@@ -53,6 +53,7 @@ loss:
 
 setup:
   max_nodes_per_batch: 8192
+  max_individuals_per_batch: null # 100
   device: cuda # cuda, cpu, or null
   seed: null # int or null
 

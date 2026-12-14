@@ -27,25 +27,27 @@ out_base.mkdir(parents=True, exist_ok=True)
 
 # list of modifications to the base config for each ablation study
 ablations: list[tuple[str, dict[str, Any]]] = [
-    ("base", {}),
+    #("base", {}),
     ("no_resample", {
-        "preproc": { "resample": None }
+        "preproc": { "resample": None, },
+        "setup": { "max_individuals_per_batch": 50 },
+        "report": {"save_every": None}
     }),
-    ("no_smoothing", {
-        "init": { "do_smoothing": False },
-        "loss": { "smoothing_weight": 0.0 }
-    }),
-    *[
-        (f"no_class_{name}", {
-            "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(len(SDF_FUNCS))] }
-        }) for (i, (_, _, name)) in enumerate(SDF_FUNCS)
-    ],
-    ("no_convert_mutation", {
-        "train": { "convert_p": 0.0 }
-    }),
-    ("no_targeted_mutation", {
-        "train": { "targeted": None }
-    }),
+    #("no_smoothing", {
+    #    "init": { "do_smoothing": False },
+    #    "loss": { "smoothing_weight": 0.0 }
+    #}),
+    #*[
+    #    (f"no_class_{name}", {
+    #        "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(len(SDF_FUNCS))] }
+    #    }) for (i, (_, _, name)) in enumerate(SDF_FUNCS)
+    #],
+    #("no_convert_mutation", {
+    #    "train": { "convert_p": 0.0 }
+    #}),
+    #("no_targeted_mutation", {
+    #    "train": { "targeted": None }
+    #}),
     #("no_keep_best", {
     #    "train": { "keep_best": 0 }
     #}),
@@ -53,15 +55,24 @@ ablations: list[tuple[str, dict[str, Any]]] = [
     #    "train": { "fitness_sharing": False }
     #}),
     # for fair comparison, it makes sense to keep the post-processing stage
-    ("no_refinement", {
-        "train": { "refine": None }
-    }),
+    #("no_refinement", {
+    #    "train": { "refine": None }
+    #}),
     #("no_normal_loss", {
     #    "loss": { "normal_weight": 0.0 }
     #}),
     #("no_complexity_loss", {
     #    "loss": { "node_count_weight": 0.0 }
     #})
+]
+
+
+shapes_subset = [
+    #'datasets/shapes/dog.obj',
+    #'datasets/shapes/hand.obj',
+    'datasets/shapes/pot.obj',
+    #'datasets/shapes/rod.obj',
+    #'datasets/shapes/sofa.obj'
 ]
 
 failing: list[tuple[str, str]] = []
@@ -84,7 +95,7 @@ for k in range(TRIALS):
         
         print(f"Running Ablation {name} ({i+1}/{len(ablations)}), Trial {k+1}/{TRIALS}")
         # run fitting on each model
-        for j, shape in enumerate(shapes):
+        for j, shape in enumerate(shapes_subset):
             shape_path = Path(shape)
             model_folder = trial_folder  / shape_path.stem
             model_folder.mkdir(parents=True, exist_ok=True)
