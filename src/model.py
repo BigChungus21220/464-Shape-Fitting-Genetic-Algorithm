@@ -9,7 +9,7 @@ import torch.nn.functional as F
 import isoext as ix
 
 from config import cfg
-from sdf import sdUnion, sdBox, SdfType, SDF_FUNCS, fusedSdUnion
+from sdf import sdBox, SdfType, SDF_FUNCS, fusedSdUnion
 from utils import quat_random, quat_multiply, quat_apply, quat_from_matrix, unique_indices, charbonnier_loss, quat_to_matrix
 
 # functions taking a (B, V, 3) tensor of sample points, and n_params (B, 1, 1) tensors of input params returning a (B, V) tensor
