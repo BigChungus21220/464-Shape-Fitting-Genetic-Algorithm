@@ -1,3 +1,5 @@
+--extra-index-url https://download.pytorch.org/whl/cu126
+--extra-index-url https://guangyancai.github.io/isoext/whl/cu126
 certifi==2026.11.20
 charset-normalizer==3.5.3
 colorama==0.4.6

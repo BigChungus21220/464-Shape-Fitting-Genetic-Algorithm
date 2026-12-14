@@ -1,12 +1,12 @@
 # entry point: python src/main.py --help
 
+import torch
 import argparse
 from pathlib import Path
 from datetime import datetime
 import shutil
 import pstats
 import cProfile
-import os
 
 from config import cfg
 from train import run
@@ -45,17 +45,23 @@ def main():
         profile_path = Path(args.profile)
         profile_path.mkdir(exist_ok=True, parents=True)
         
-        profiler = cProfile.Profile(builtins=False)
-        profiler.enable()
+        #profiler = cProfile.Profile(builtins=False)
+        #profiler.enable()
+        
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA],
+            with_flops=True,
+        ) as prof:
+            run(shape=shape, run_dir=run_dir)
 
-        run(shape=shape, run_dir=run_dir)
+        print(prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=12))
 
-        profiler.disable()
+        #profiler.disable()
 
-        stats = pstats.Stats(profiler)
-        stats.sort_stats(pstats.SortKey.CUMULATIVE)
+        #stats = pstats.Stats(profiler)
+        #stats.sort_stats(pstats.SortKey.CUMULATIVE)
 
-        stats.dump_stats(profile_path / "output.prof")
+        #stats.dump_stats(profile_path / "output.prof")
         
     else:
         run(shape=shape, run_dir=run_dir)

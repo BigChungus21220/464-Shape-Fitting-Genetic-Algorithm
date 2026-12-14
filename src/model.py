@@ -9,7 +9,7 @@ import torch.nn.functional as F
 import isoext as ix
 
 from config import cfg
-from sdf import sdUnion, sdBox, SdfType, SDF_FUNCS
+from sdf import sdBox, SdfType, SDF_FUNCS, fusedSdUnion
 from utils import quat_random, quat_multiply, quat_apply, quat_from_matrix, unique_indices, charbonnier_loss, quat_to_matrix
 
 # functions taking a (B, V, 3) tensor of sample points, and n_params (B, 1, 1) tensors of input params returning a (B, V) tensor
@@ -100,8 +100,7 @@ class SDF(ix.sdf.SDFProtocol):
         sdf = self.nodes[0](p_flat)
         for i in range(1, len(self.nodes)):
             node = self.nodes[i]
-
-            sdf = node.sign*sdUnion(node.sign*sdf, node(p_flat), node.smoothing)
+            sdf = fusedSdUnion(sdf, node(p_flat), node.sign.contiguous(), node.smoothing.contiguous())
        
         return sdf.reshape(p.shape[:-1])
     
@@ -207,8 +206,14 @@ class PopulationBatch:
         self.group_inv_perm = torch.argsort(torch.cat(permute, dim=0))
         
         num_ops = (self.node_counts - 1).clamp_min(1).to(self.dtype)  # (B,)
-        self.smooth_weights = 1.0 / num_ops[self.node_to_batch]        # (K,)
+        self.smooth_weights = 1.0/num_ops[self.node_to_batch]        # (K,)
         self.smooth_weights[self.offsets] = 0.0
+        
+        # cast anything which will need conversion at some point now
+        self.charbonnier_eps = torch.tensor(cfg.loss.charbonnier_eps, device=self.device, dtype=self.dtype)
+        self.normal_weight = torch.tensor(cfg.loss.normal_weight, device=self.device, dtype=self.dtype)
+        self.smoothing_weight = torch.tensor(cfg.loss.smoothing_weight, device=self.device, dtype=self.dtype)
+        self.node_count_mul = 1.0 + cfg.loss.node_count_weight*self.node_counts
         
     
     def evaluate_sdf(self, verts: torch.Tensor) -> torch.Tensor:
@@ -247,11 +252,13 @@ class PopulationBatch:
                 R_prev = R
 
             step_offsets = self.offsets[:R] + i
-            s = self.signs[step_offsets]
-            k = self.smoothings[step_offsets]
-            sdf = inflated_sdfs[step_offsets]
 
-            active = s * sdUnion(s * active, sdf, k)
+            active = fusedSdUnion(
+                active, 
+                inflated_sdfs[step_offsets], 
+                self.signs[step_offsets].contiguous(), 
+                self.smoothings[step_offsets].contiguous()
+            )
 
         finished.append(active)
         indiv_sdfs = torch.cat(finished[::-1], dim=0)
@@ -269,20 +276,18 @@ class PopulationBatch:
         Returns:
             sdfs (B, V), normals (B,V,3)
         """
+        # centeral distances normal estimate
+        V = verts.shape[1]
+        eps = 1e-3
         
-        # (3, 1, V, 3) basis tangents for x, y, z
-        tangents = (
-            torch.eye(3, device=self.device, dtype=self.dtype)
-            .view(3, 1, 1, 3)
-            .expand(3, 1, verts.shape[1], 3)
-        )
+        eye = torch.eye(3, device=self.device, dtype=self.dtype).view(3, 1, 1, 3) * eps
+        # (1, 4*V, 3): base points + 3 axis-shifted copies in one contiguous pass
+        pts = torch.cat([verts, (verts.unsqueeze(0) + eye).reshape(1, 3 * V, 3)], dim=1)
 
-        def single_jvp(tangent: torch.Tensor):
-            return torch.func.jvp(self.evaluate_sdf, (verts,), (tangent,))  # type: ignore
-
-        indiv_sdfs_3, grads_3 = torch.vmap(single_jvp)(tangents)  # (3, B, V), (3, B, V)
-        grads = grads_3.permute(1, 2, 0)  # (B, V, 3)
-        return indiv_sdfs_3[0], F.normalize(grads, p=2, dim=-1)
+        all_sdfs = self.evaluate_sdf(pts)          # (B, 4*V)
+        sdf0 = all_sdfs[:, :V]                     # (B, V)
+        grads = (all_sdfs[:, V:].view(-1, 3, V) - sdf0.unsqueeze(1)).permute(0, 2, 1) / eps
+        return sdf0, F.normalize(grads, p=2, dim=-1, eps=1e-8)
     
     
     def evaluate_loss(
@@ -295,43 +300,44 @@ class PopulationBatch:
         Returns the loss of each individual on input verts
         (1, V, 3) -> (P,)
         """
-        use_normal = cfg.loss.normal_weight > 0.0
+        with torch.set_grad_enabled(backward):
+            use_normal = cfg.loss.normal_weight > 0.0
 
-        B = len(self.indivs_cpu)
+            B = len(self.indivs_cpu)
 
-        if use_normal:
-            indiv_sdfs, indiv_normals = self.evaluate_sdf_normals(verts)
-        else:
-            indiv_normals = None
-            indiv_sdfs = self.evaluate_sdf(verts)
+            if use_normal:
+                indiv_sdfs, indiv_normals = self.evaluate_sdf_normals(verts)
+            else:
+                indiv_normals = None
+                indiv_sdfs = self.evaluate_sdf(verts)
 
-        # loss calculation
-        
-        # sdf loss
-        batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, cfg.loss.charbonnier_eps), dim=1)
-        
-        # normal alignment loss
-        if use_normal:
-            assert(target_normals is not None)
-            assert(indiv_normals is not None) # python type checkers are doodoo
+            # loss calculation
+            
+            # sdf loss
+            batch_loss = torch.mean(charbonnier_loss(indiv_sdfs, self.charbonnier_eps), dim=1)
+            
+            # normal alignment loss
+            if use_normal:
+                assert(target_normals is not None)
+                assert(indiv_normals is not None) # python type checkers are doodoo
 
-            normal_error = torch.mean(1.0 - (indiv_normals*target_normals).sum(dim=-1), dim=1)
-            batch_loss += cfg.loss.normal_weight*normal_error
-        
-                    
-        # smoothing regularization
-        if cfg.loss.smoothing_weight > 0:
-            weighted_k = self.smoothings.squeeze(-1).abs() * self.smooth_weights
-            indiv_smooth = torch.zeros(B, device=self.device, dtype=self.dtype).index_add(
-                0, self.node_to_batch, weighted_k
-            )
-            batch_loss += cfg.loss.smoothing_weight * indiv_smooth
+                normal_error = torch.mean(1.0 - (indiv_normals*target_normals).sum(dim=-1), dim=1)
+                batch_loss += self.normal_weight*normal_error
+            
+                        
+            # smoothing regularization
+            if cfg.loss.smoothing_weight > 0:
+                weighted_k = self.smoothings.squeeze(-1).abs() * self.smooth_weights
+                indiv_smooth = torch.zeros(B, device=self.device, dtype=self.dtype).index_add(
+                    0, self.node_to_batch, weighted_k
+                )
+                batch_loss += self.smoothing_weight * indiv_smooth
 
-        # node count regularization
-        batch_loss *= 1 + cfg.loss.node_count_weight*self.node_counts
+            # node count regularization
+            batch_loss *= self.node_count_mul
 
-        if backward:
-            batch_loss.sum().backward()
+            if backward:
+                batch_loss.sum().backward()
         return batch_loss.detach()
 
 
@@ -558,6 +564,7 @@ class Population:
         self.smoothings[batch.nodes] = batch.smoothings
         self.params[batch.nodes] = batch.params
     
+    
     def __init__(self, 
             extent: float,
             device: torch.device, 
@@ -605,15 +612,16 @@ class Population:
         Returns the loss of each individual on input verts. Not differentible.
         (1, V, 3) -> (P,)
         """
-        use_normal = cfg.loss.normal_weight > 0.0
-        if use_normal and target_normals is None:
-            raise ValueError("target_normals required for normal_weight > 0.")
-        
-        losses = torch.empty((len(self.population),), device=self.device, dtype=self.dtype)
-        
-        batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
-        for batch in batches:
-            losses[batch.indivs] = batch.evaluate_loss(verts, target_normals)
+        with torch.no_grad():
+            use_normal = cfg.loss.normal_weight > 0.0
+            if use_normal and target_normals is None:
+                raise ValueError("target_normals required for normal_weight > 0.")
+            
+            losses = torch.empty((len(self.population),), device=self.device, dtype=self.dtype)
+            
+            batches = self.gen_batches(cfg.setup.max_nodes_per_batch)
+            for batch in batches:
+                losses[batch.indivs] = batch.evaluate_loss(verts, target_normals)
         return losses
 
 

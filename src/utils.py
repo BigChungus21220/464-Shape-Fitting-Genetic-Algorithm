@@ -1,9 +1,12 @@
 import torch
+import torch._dynamo.config
+torch._dynamo.config.fail_on_cache_limit_hit = False
+torch._dynamo.config.cache_size_limit = 32
 
-# idk why @torch.compile doesn't work here, but this should do the same thing
-@torch.jit.script
-def charbonnier_loss(value: torch.Tensor, eps: float):
-    return torch.sqrt(torch.square(value) + eps**2) - eps
+@torch.compile(fullgraph=True, dynamic=True)
+def charbonnier_loss(value: torch.Tensor, eps: torch.Tensor | float) -> torch.Tensor:
+    eps_t = torch.as_tensor(eps, device=value.device, dtype=value.dtype)
+    return (torch.hypot(value, eps_t) - eps_t).clamp_min(0.0)
 
 def unique_indices(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """
@@ -32,12 +35,13 @@ def dot(x: torch.Tensor, y: torch.Tensor):
     """
     return torch.sum(x*y, dim=-1, keepdim=True)
 
-def cat(*args: torch.Tensor):
+def cat(args: list[torch.Tensor]):
     """
     (...,Ni)... -> (...,sum(Ni))
     """
     return torch.cat(args, dim=-1)
 
+@torch.compile(fullgraph=True, dynamic=True)
 def quat_apply(quat: torch.Tensor, vec: torch.Tensor) -> torch.Tensor:
     """
     Rotate 3D vectors by unit quaternions. In programming convention (x,y,z,w).
@@ -99,7 +103,6 @@ def quat_random(batch_size: int, max_angle: float, device: torch.device | str, d
 
     return q.unsqueeze(1)
 
-@torch.compile
 def quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
     """
     Converts quaternions to 3x3 rotation matrices. In programming convention (x,y,z,w).
@@ -116,9 +119,9 @@ def quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
     wx, wy, wz = w * x, w * y, w * z
 
     return torch.stack([
-        1 - 2 * (yy + zz),     2 * (xy - wz),     2 * (xz + wy),
-            2 * (xy + wz), 1 - 2 * (xx + zz),     2 * (yz - wx),
-            2 * (xz - wy),     2 * (yz + wx), 1 - 2 * (xx + yy),
+        1.0 - 2.0 * (yy + zz),     2.0 * (xy - wz),     2.0 * (xz + wy),
+            2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz),     2.0 * (yz - wx),
+            2.0 * (xz - wy),     2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy),
     ], dim=-1).reshape(*q.shape[:-1], 3, 3)
 
 
