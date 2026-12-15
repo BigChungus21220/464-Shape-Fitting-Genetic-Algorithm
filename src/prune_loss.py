@@ -39,7 +39,7 @@ def prune_nodes(
     A node is removed if the loss without it is <= baseline * (1 + tol). The
     threshold is fixed against the original SDF
 
-    Nodes are tried last to first (the most recently added are the likeliest junk),
+    Nodes are tried last to first,
     repeating up to max_passes times while removals keep succeeding. Node 0 is
     never removed: it is the base of the sdf, and promoting another node to the
     base would change what its sign means (mutate_structure follows the same rule).

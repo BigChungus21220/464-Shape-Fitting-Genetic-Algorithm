@@ -27,12 +27,12 @@ out_base.mkdir(parents=True, exist_ok=True)
 
 # list of modifications to the base config for each ablation study
 ablations: list[tuple[str, dict[str, Any]]] = [
-    #("base", {}),
-    ("no_resample", {
-        "preproc": { "resample": None, },
-        "setup": { "max_individuals_per_batch": 50 },
-        "report": {"save_every": None}
-    }),
+    ("base", {}),
+    #("no_resample", {
+    #    "preproc": { "resample": None, },
+    #    "setup": { "max_individuals_per_batch": 50 },
+    #    "report": {"save_every": None}
+    #}),
     #("no_smoothing", {
     #    "init": { "do_smoothing": False },
     #    "loss": { "smoothing_weight": 0.0 }
@@ -70,9 +70,12 @@ ablations: list[tuple[str, dict[str, Any]]] = [
 shapes_subset = [
     #'datasets/shapes/dog.obj',
     #'datasets/shapes/hand.obj',
-    'datasets/shapes/pot.obj',
+    #'datasets/shapes/pot.obj',
     #'datasets/shapes/rod.obj',
     #'datasets/shapes/sofa.obj'
+    'datasets/shapes_new/chair.obj',
+    'datasets/shapes_new/bunny.obj',
+    'datasets/shapes_new/statue.obj'
 ]
 
 failing: list[tuple[str, str]] = []
