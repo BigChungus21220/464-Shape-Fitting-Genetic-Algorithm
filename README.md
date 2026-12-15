@@ -2,7 +2,9 @@ A genetic algorithm for shape fitting
 
 ## Setup
 
-Use python `3.12` or later
+Use python `3.12` or later 
+
+Linux with cuda is required
 
 Create a venv: `py -m venv .venv`
 
