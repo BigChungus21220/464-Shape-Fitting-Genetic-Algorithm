@@ -20,32 +20,34 @@ base_config = Path("src/config.yaml")
 with base_config.open("r", encoding="utf-8") as f:
     base_cfg: dict[str, Any] = yaml.safe_load(f) or {}
 
-TRIALS = 5
+TRIALS = 1
 
 out_base = Path("ablations")
-out_base.mkdir(exist_ok=True)
+out_base.mkdir(parents=True, exist_ok=True)
 
 # list of modifications to the base config for each ablation study
 ablations: list[tuple[str, dict[str, Any]]] = [
     ("base", {}),
     #("no_resample", {
-    #    "preproc": { "resample": None }
+    #    "preproc": { "resample": None, },
+    #    "setup": { "max_individuals_per_batch": 50 },
+    #    "report": {"save_every": None}
     #}),
-    ("no_smoothing", {
-        "init": { "do_smoothing": False },
-        "loss": { "smoothing_weight": 0.0 }
-    }),
-    *[
-        (f"no_class_{name}", {
-            "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(len(SDF_FUNCS))] }
-        }) for (i, (_, _, name)) in enumerate(SDF_FUNCS)
-    ],
-    ("no_convert_mutation", {
-        "train": { "convert_p": 0.0 }
-    }),
-    ("no_targeted_mutation", {
-        "train": { "targeted": None }
-    }),
+    #("no_smoothing", {
+    #    "init": { "do_smoothing": False },
+    #    "loss": { "smoothing_weight": 0.0 }
+    #}),
+    #*[
+    #    (f"no_class_{name}", {
+    #        "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(len(SDF_FUNCS))] }
+    #    }) for (i, (_, _, name)) in enumerate(SDF_FUNCS)
+    #],
+    #("no_convert_mutation", {
+    #    "train": { "convert_p": 0.0 }
+    #}),
+    #("no_targeted_mutation", {
+    #    "train": { "targeted": None }
+    #}),
     #("no_keep_best", {
     #    "train": { "keep_best": 0 }
     #}),
@@ -53,9 +55,9 @@ ablations: list[tuple[str, dict[str, Any]]] = [
     #    "train": { "fitness_sharing": False }
     #}),
     # for fair comparison, it makes sense to keep the post-processing stage
-    ("no_refinement", {
-        "train": { "refine": None }
-    }),
+    #("no_refinement", {
+    #    "train": { "refine": None }
+    #}),
     #("no_normal_loss", {
     #    "loss": { "normal_weight": 0.0 }
     #}),
@@ -64,15 +66,26 @@ ablations: list[tuple[str, dict[str, Any]]] = [
     #})
 ]
 
-failing: list[tuple[str, str]] = []
-for i, (name, modification) in enumerate(ablations):
-    ablation_folder = out_base / name
-    ablation_folder.mkdir(exist_ok=True)
 
-    for k in range(TRIALS):
-        trial_folder = ablation_folder / str(k)
-        trial_folder.mkdir(exist_ok=True)
-        trial_config = trial_folder / "config.yaml"
+shapes_subset = [
+    #'datasets/shapes/dog.obj',
+    #'datasets/shapes/hand.obj',
+    #'datasets/shapes/pot.obj',
+    #'datasets/shapes/rod.obj',
+    #'datasets/shapes/sofa.obj'
+    'datasets/shapes_new/chair.obj',
+    'datasets/shapes_new/bunny.obj',
+    'datasets/shapes_new/statue.obj'
+]
+
+failing: list[tuple[str, str]] = []
+for k in range(TRIALS):
+    for i, (name, modification) in enumerate(ablations):
+        ablation_folder = out_base / name
+        ablation_folder.mkdir(parents=True, exist_ok=True)
+   
+        trial_folder = model_folder = ablation_folder / str(k)
+        trial_config = ablation_folder / "config.yaml"
         
         # save modified config
         cfg = deep_update(copy.deepcopy(base_cfg), modification)
@@ -85,10 +98,10 @@ for i, (name, modification) in enumerate(ablations):
         
         print(f"Running Ablation {name} ({i+1}/{len(ablations)}), Trial {k+1}/{TRIALS}")
         # run fitting on each model
-        for j, shape in enumerate(shapes):
+        for j, shape in enumerate(shapes_subset):
             shape_path = Path(shape)
             model_folder = trial_folder  / shape_path.stem
-            model_folder.mkdir(exist_ok=True)
+            model_folder.mkdir(parents=True, exist_ok=True)
             
             print(f"Fitting {shape} ({j+1}/{len(shapes)})")
             
