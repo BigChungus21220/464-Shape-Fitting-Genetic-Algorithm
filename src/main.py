@@ -14,7 +14,10 @@ shapes = [
     'datasets/shapes/hand.obj',
     'datasets/shapes/pot.obj',
     'datasets/shapes/rod.obj',
-    'datasets/shapes/sofa.obj'
+    'datasets/shapes/sofa.obj',
+    'datasets/shapes_new/chair.obj',
+    'datasets/shapes_new/bunny.obj',
+    'datasets/shapes_new/statue.obj'
 ]
 
 SHAPE_NAMES = {Path(s).stem: s for s in shapes}
@@ -30,7 +33,8 @@ def main():
     cfg.load(args.config)
     
     shape = SHAPE_NAMES.get(args.shape, args.shape)
-    if not Path(shape).exists():
+    print(f"shape: shape")
+    if not Path(shape).exists() or shape is None:
         raise FileNotFoundError(f"{args.shape} is not a valid path or model shorthand")
     
     # each run gets its own timestamped folder: <out_dir>/<YYYY-MM-DD_HH-MM-SS>/
