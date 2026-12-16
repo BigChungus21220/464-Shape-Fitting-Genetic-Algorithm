@@ -30,7 +30,7 @@ PER_NODE_FIELDS = ("func_ids", "signs", *GRAD_DESC_FIELDS)
 
 @dataclass
 class PopulationBatch:
-    """A batch on individuals from a population"""
+    """A batch of individuals from a population."""
     # B: batch size
     # K: batch node count
     
@@ -93,6 +93,7 @@ class PopulationBatch:
         self.signs = pop.signs[self.nodes]
         self.params = pop.params[self.nodes]
         
+        # precompute the func groups for faster eval
         self.func_groups = []
         permute = []
         for f_id, (func, n_params, _) in enumerate(SDF_FUNCS):
@@ -102,6 +103,7 @@ class PopulationBatch:
                 permute.append(group)
         self.group_inv_perm = torch.argsort(torch.cat(permute, dim=0))
         
+        # precompute weights
         num_ops = (self.node_counts - 1).clamp_min(1).to(self.dtype)  # (B,)
         self.smooth_weights = 1.0/num_ops[self.node_to_batch]        # (K,)
         self.smooth_weights[self.offsets] = 0.0
@@ -124,6 +126,7 @@ class PopulationBatch:
             sdfs (B, V)
         """
 
+        # converting to a matrix first makes backwards faster
         rot = quat_to_matrix(self.rotations.squeeze(1))
         transformed = torch.matmul(rot, verts.transpose(1, 2)).transpose(1, 2) - self.translations  # (K, V, 3)
 
@@ -425,7 +428,7 @@ class Population:
         return SDF([self.get_node(n) for n in self.population[idx]], self.colors[idx])
         
         
-    def get_node(self, idx: int | torch.Tensor):
+    def get_node(self, idx: int | torch.Tensor) -> SDFNode:
         node_slice = slice(idx, idx+1)
         func, n_params, _ = SDF_FUNCS[self.func_ids[idx]]
         return SDFNode(
@@ -530,8 +533,7 @@ class Population:
         normals: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """
-        Runs Adam on the continuous tensors listed in GRAD_DESC_FIELDS without node
-        deduplication, keeping updates per individual only if loss improves.
+        Runs Adam on the continuous tensors listed in GRAD_DESC_FIELDS, keeping updates per individual only if loss improves.
         Returns updated losses.
         """
         batches = self.gen_batches(cfg.setup.max_nodes_per_batch, l=cfg.setup.max_individuals_per_batch)
@@ -690,7 +692,7 @@ class Population:
 
     def mutate(self, keep_count: int):
         """
-        Mutates all nodes with probability p_mut
+        Mutates all nodes with probability p_mut. Applies value mutation and class mutation.
         Args:
             keep_count (Tensor): Number of top individuals which may not be mutated
         """

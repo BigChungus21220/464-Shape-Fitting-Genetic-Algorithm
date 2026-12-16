@@ -10,6 +10,7 @@
 # If a metrics file is missing or has nothing usable, the script reports every problem and writes nothing.
 # Writes <out-dir>/<run time>/table_unpruned.csv and table_pruned.csv.
 
+from typing import Any
 import argparse
 import csv
 import json
@@ -44,7 +45,7 @@ def combined_label(model: str) -> str:
     return model
 
 
-def is_finite(x) -> bool:
+def is_finite(x: Any) -> bool:
     return isinstance(x, (int, float)) and math.isfinite(x)
 
 
@@ -92,7 +93,7 @@ def group_runs(runs: list[Run], combine_trials: bool) -> list[tuple[str, list[Ru
 
 # ---------------------------------------------------------------- reading and summarizing metrics
 
-def read_metrics_json(path: Path) -> list[dict | None] | None:
+def read_metrics_json(path: Path) -> list[dict[str, Any] | None] | None:
     """The list in a final_*_metrics.json, or None if the file does not exist."""
     if not path.exists():
         return None
@@ -100,17 +101,18 @@ def read_metrics_json(path: Path) -> list[dict | None] | None:
         return json.load(f)
 
 
-def usable_entries(entries: list[dict | None], n: int | None) -> list[dict]:
+def usable_entries(entries: list[dict[str, Any] | None], n: int | None) -> list[dict[str, Any]]:
     """The first n entries (all if n is None), without null entries or non-finite chamfer / iou values."""
     return [e for e in entries[:n] if e and is_finite(e.get("chamfer")) and is_finite(e.get("iou"))]
 
 
-def pool_entries(runs: list[Run], metrics_file: str, n: int | None) -> tuple[list[dict], list[str]]:
+def pool_entries(runs: list[Run], metrics_file: str, n: int | None) -> tuple[list[dict[str, Any]], list[str]]:
     """The usable entries of every run's metrics file in one list, and an error for each run that cannot provide any.
 
     n applies to each file separately: it is the first n entries of every run, not of the pooled list.
     """
-    pooled, errors = [], []
+    pooled: list[dict[str, Any]] = []
+    errors = []
     for run in runs:
         path = run.dir/metrics_file
         entries = read_metrics_json(path)
@@ -129,7 +131,7 @@ def pool_entries(runs: list[Run], metrics_file: str, n: int | None) -> tuple[lis
     return pooled, errors
 
 
-def summarize(entries: list[dict]) -> dict:
+def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
     """Best, worst and mean chamfer and iou. Best chamfer is the lowest, best iou the highest.
 
     The extremes are taken separately, so the best iou may belong to a different model than the best chamfer.
@@ -149,9 +151,10 @@ def summarize(entries: list[dict]) -> dict:
 
 # ---------------------------------------------------------------- building tables
 
-def build_table(groups: list[tuple[str, list[Run]]], metrics_file: str, n: int | None) -> tuple[list[dict], list[str]]:
+def build_table(groups: list[tuple[str, list[Run]]], metrics_file: str, n: int | None) -> tuple[list[dict[str, Any]], list[str]]:
     """(rows, errors) for one table. Every group that cannot produce a row adds error messages."""
-    rows, errors = [], []
+    rows = []
+    errors: list[str] = []
     for label, runs in groups:
         pooled, group_errors = pool_entries(runs, metrics_file, n)
         if group_errors:
@@ -161,7 +164,7 @@ def build_table(groups: list[tuple[str, list[Run]]], metrics_file: str, n: int |
     return rows, errors
 
 
-def write_table(path: Path, rows: list[dict]) -> None:
+def write_table(path: Path, rows: list[dict[str, Any]]) -> None:
     with path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDS, lineterminator="\n")
         writer.writeheader()
@@ -196,7 +199,8 @@ def main():
     print(f"Found {len(runs)} runs, {len(groups)} rows per table")
 
     # build every table first, so all problems are reported together and nothing is written if there are any
-    tables, errors = {}, []
+    tables: dict[str, Any] = {}
+    errors: list[str] = []
     for table_name, metrics_file in TABLES.items():
         tables[table_name], table_errors = build_table(groups, metrics_file, args.first_n)
         errors += table_errors

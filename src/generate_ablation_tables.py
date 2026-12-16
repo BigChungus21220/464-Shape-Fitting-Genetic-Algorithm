@@ -7,6 +7,7 @@
 # Each value is the arithmetic mean over the entries of the json (the first N if -n is given).
 # Writes <out-dir>/<run time>/<model>.csv with one row per test.
 
+from typing import Any
 import argparse
 import csv
 import json
@@ -16,7 +17,7 @@ from pathlib import Path
 
 FIELDS = ["trial", "chamfer-unpruned", "iou-unpruned", "chamfer-pruned", "iou-pruned"]
 
-def is_finite(x) -> bool:
+def is_finite(x: Any) -> bool:
     return isinstance(x, (int, float)) and math.isfinite(x)
 
 def pick_timestamp(model_dir: Path, which: str) -> Path | None:
@@ -46,7 +47,7 @@ def find_runs(root: Path, trial: int, which: str) -> dict[str, list[tuple[str, P
 
 # ---------------------------------------------------------------- reading metrics
 
-def read_metrics_json(path: Path) -> list[dict | None] | None:
+def read_metrics_json(path: Path) -> list[dict[str, Any] | None] | None:
     """Reads a final_*_metrics.json list, or None if the file does not exist."""
     if not path.exists():
         return None
@@ -54,7 +55,7 @@ def read_metrics_json(path: Path) -> list[dict | None] | None:
         return json.load(f)
 
 
-def mean_metrics(entries: list[dict | None] | None, n: int | None = None) -> tuple[float, float, int] | None:
+def mean_metrics(entries: list[dict[str, Any] | None] | None, n: int | None = None) -> tuple[float, float, int] | None:
     """(mean chamfer, mean iou, entries used) over the first n entries (all if n is None), or None if none are usable.
 
     Null entries and entries with a non-finite chamfer or iou are skipped, so both means cover the same models.
@@ -65,9 +66,9 @@ def mean_metrics(entries: list[dict | None] | None, n: int | None = None) -> tup
     return sum(e["chamfer"] for e in used)/len(used), sum(e["iou"] for e in used)/len(used), len(used)
 
 
-def build_row(label: str, run_dir: Path, n: int | None) -> dict:
+def build_row(label: str, run_dir: Path, n: int | None) -> dict[str, Any]:
     """One table row for a run. Metrics that cannot be found are left empty."""
-    row = {field: "" for field in FIELDS}
+    row: dict[str, Any] = {field: "" for field in FIELDS}
     row["trial"] = label
 
     for pair in (("unpruned","final_metrics.json"), ("pruned","final_pruned_metrics.json"),):
@@ -79,7 +80,8 @@ def build_row(label: str, run_dir: Path, n: int | None) -> dict:
             print(f"  {label}: no usable {entry} in {run_dir}")
             continue
         chamfer, iou, used = result
-        row[f"chamfer-{name}"], row[f"iou-{name}"] = chamfer, iou
+        row[f"chamfer-{name}"] = chamfer
+        row[f"iou-{name}"] = iou
         total = len((entries or [])[:n])
         if used < total:
             print(f"  {label}: {name} mean uses {used} of {total} entries (the rest are null or not finite)")
@@ -87,7 +89,7 @@ def build_row(label: str, run_dir: Path, n: int | None) -> dict:
     return row
 
 
-def write_table(path: Path, rows: list[dict]) -> None:
+def write_table(path: Path, rows: list[dict[str, Any]]) -> None:
     with path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDS, lineterminator="\n")
         writer.writeheader()

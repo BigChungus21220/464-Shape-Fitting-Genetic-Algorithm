@@ -13,7 +13,7 @@
 import argparse
 import json
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast, Any
 
 import torch
 import trimesh
@@ -108,11 +108,11 @@ def load_target(shape: Path, device: torch.device, dtype: torch.dtype):
         surf_verts, surf_normals = resample_mesh(tris, tri_normals, cfg.preproc.resample.area)
         edge_verts, edge_normals = resample_mesh_edges(tris, tri_normals, cfg.preproc.resample.edges, cfg.preproc.resample.edge_bias)
         verts = torch.cat([surf_verts, edge_verts], dim=0).unsqueeze(0)
-        normals = torch.cat([surf_normals, edge_normals], dim=0).unsqueeze(0)
+        normals = torch.cat([cast(torch.Tensor, surf_normals), edge_normals], dim=0).unsqueeze(0)
     return mesh, verts, normals, lower, upper
 
 
-def get_target(model: str, shape: Path, cfg_path: Path, cache: dict, device: torch.device, dtype: torch.dtype) -> Target:
+def get_target(model: str, shape: Path, cfg_path: Path, cache: dict[tuple[str, str], Target], device: torch.device, dtype: torch.dtype) -> Target:
     """The preprocessed target for a model, built once per (model, config) and reused by every run that shares them.
 
     The config at cfg_path must already be loaded into cfg.
@@ -126,7 +126,7 @@ def get_target(model: str, shape: Path, cfg_path: Path, cache: dict, device: tor
     return cache[key]
 
 
-def target_for_run(final_dir: Path, model: str | None, shape_path: str | None, fallback_config: str, cache: dict, device: torch.device, dtype: torch.dtype) -> Target | None:
+def target_for_run(final_dir: Path, model: str | None, shape_path: str | None, fallback_config: str, cache: dict[tuple[str, str], Target], device: torch.device, dtype: torch.dtype) -> Target | None:
     """Loads the run's config (each run is pruned with its own, since ablations change the loss and preprocessing)
     and returns its ground truth target, or None if the model has no ground truth shape."""
     shape_path_actual = shape_path
@@ -180,18 +180,18 @@ def prune_sdf_file(json_path: Path, target: Target, tol: float, overwrite: bool,
     return pruned
 
 
-def measure(sdf: SDF, target: Target) -> dict:
+def measure(sdf: SDF, target: Target) -> dict[str, Any]:
     """One entry of final_pruned_metrics.json."""
     return {"loss": loss_of(sdf, target), **target.metrics(sdf)}
 
 
-def prune_run(final_dir: Path, target: Target, tol: float, overwrite: bool, device: torch.device, dtype: torch.dtype) -> tuple[list[dict | None], list[tuple[Path, str]]]:
+def prune_run(final_dir: Path, target: Target, tol: float, overwrite: bool, device: torch.device, dtype: torch.dtype) -> tuple[list[dict[str, Any] | None], list[tuple[Path, str]]]:
     """Prunes every sdf of a run. Returns (metrics per sdf, failures).
 
     The metrics list has one entry per sdf in sdf-1, sdf-2, ... order like final_refined_metrics.json;
     an sdf that failed gets None, which keeps the later entries aligned with their sdf numbers.
     """
-    results: list[dict | None] = []
+    results: list[dict[str, Any] | None] = []
     failures: list[tuple[Path, str]] = []
     for json_path in find_sdf_jsons(final_dir):
         try:
@@ -204,7 +204,7 @@ def prune_run(final_dir: Path, target: Target, tol: float, overwrite: bool, devi
     return results, failures
 
 
-def write_pruned_metrics(run_dir: Path, results: list[dict | None]) -> None:
+def write_pruned_metrics(run_dir: Path, results: list[dict[str, Any] | None]) -> None:
     with (run_dir/"final_pruned_metrics.json").open("w", encoding="utf-8") as f:
         json.dump(results, f, indent=4)
 
