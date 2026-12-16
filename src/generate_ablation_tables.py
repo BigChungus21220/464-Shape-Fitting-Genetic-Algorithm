@@ -1,5 +1,5 @@
-# Aggregates ablation metrics into one csv table per model.
-# python src/ablation_tables.py [--root ablations] [--trial 0] [--timestamp earliest|latest] [-n N]
+# AI Assisted helper script that aggregates ablation metrics into one csv table per model.
+# python src/generate_ablation_tables.py [--root ablations] [--trial 0] [--timestamp earliest|latest] [-n N]
 #
 # Reads, for every <root>/<test>/<trial>/<model>/<timestamp>/ folder:
 #   final_refined_metrics.json   -> chamfer-refined, iou-refined
@@ -98,7 +98,7 @@ def main():
     parser = argparse.ArgumentParser(description="Build one metrics table per model from the ablation folders.")
     parser.add_argument("--root", default="ablations", help="folder containing one subfolder per ablation test")
     parser.add_argument("--trial", type=int, default=0, help="trial number to read from every test")
-    parser.add_argument("--timestamp", choices=["earliest", "latest"], default="earliest", help="which run to use when a model has several")
+    parser.add_argument("--timestamp", choices=["earliest", "latest"], default="latest", help="which run to use when a model has several")
     parser.add_argument("-n", "--first-n", type=int, default=None, help="average only the first N entries of each metrics json (default: all)")
     parser.add_argument("-o", "--out-dir", default="output/ablation_tables", help="base output dir; each run writes to <out-dir>/<timestamp>/")
     args = parser.parse_args()
