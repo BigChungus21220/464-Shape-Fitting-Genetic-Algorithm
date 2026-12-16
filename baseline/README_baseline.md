@@ -7,7 +7,7 @@ This folder reproduces Fayolle & Pasko's method: https://github.com/fayolle/csg_
 ## Pre-check
 - Install the Python packages: `pip install -r requirements_baseline.txt`
   (his own `requirements.txt` lists only numpy).
-- Put the target `.obj` files in `../datasets/shapes`.
+- Put the target `.obj` files in `../datasets/shapes` or `../datasets/shapes_new`.
 
 ## Shortcut: skip the build
 
@@ -41,11 +41,13 @@ cd ../..
 ```
 
 ### 2. Convert meshes to points, then segment
-`obj_to_xyzn.py` also automatically strips duplicate faces and fixes normals before sampling.
+`obj_to_xyzn.py` reads both `../datasets/shapes` and `../datasets/shapes_new`. It also automatically strips duplicate faces and fixes normals before sampling.
+It skips shapes that already have a `data/{shape}.xyzn`, because sampling is random and new points would no longer
+match the existing `.fit` files. Delete a shape's `.xyzn` to resample it.
 ```bash
 python obj_to_xyzn.py
 
-for s in dog hand pot rod sofa; do
+for s in dog hand pot rod sofa bunny chair statue; do
   bin/ransac_command data/$s.xyzn out/ransac_segps/$s-segmented.segps > out/logs/ransac_$s.txt
 done
 ```
@@ -53,7 +55,7 @@ done
 ### 3. Genetic programming
 
 ```bash
-for s in rod pot dog hand sofa; do
+for s in dog hand pot rod sofa bunny chair statue; do
   nohup python -u run_gp.py out/ransac_segps/$s-segmented.fit data/$s.xyzn \
     out/csg_trees/${s}_expression.txt out/csg_trees/${s}_primitives.txt \
     150 3000 0.3 0.3 > out/logs/$s.log 2>&1 &
@@ -64,7 +66,7 @@ The runs are in the background so wait until they finish before proceeding to st
 They write their expression files only at the end, so check `out/csg_trees/` to know
 when they're done. Can also run this to check them:
 ```bash
-for s in rod pot dog hand sofa; do
+for s in dog hand pot rod sofa bunny chair statue; do
   echo -n "$s: "; grep -E '^[0-9.e+-]+$' out/logs/$s.log | awk 'END{print NR" iters, best "$1}'
 done
 ```
@@ -92,5 +94,5 @@ python evaluate_fayolle.py
 
 Scores each shape's CSG tree (`out/ransac_segps/{run}-segmented.fit` and
 `out/csg_trees/{run}_expression.txt` / `_primitives.txt`) against
-`../datasets/shapes/{shape}.obj` and saves `out/metrics_sdf.csv` (shape, chamfer, iou).
+`../datasets/shapes/{shape}.obj` (or `../datasets/shapes_new/{shape}.obj`) and saves `out/metrics_sdf.csv` (shape, chamfer, iou).
 Runs without an expression file are skipped.

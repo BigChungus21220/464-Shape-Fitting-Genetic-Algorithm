@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from naive_sequence import SDF
 
-SHAPES = ["dog", "hand", "pot", "rod", "sofa"]
+SHAPES = ["dog", "hand", "pot", "rod", "sofa", "bunny", "chair", "statue"]
 PADDING = 0.05  # must match preproc.padding in config.yaml
 SEED = 0
 CLIP_MARGIN = 0.0  # no margin, as in utils/create_eval_source.py
@@ -46,7 +46,10 @@ CLIP_MARGIN = 0.0  # no margin, as in utils/create_eval_source.py
 
 def load_target_metrics(shape: str, device: torch.device):
     torch.manual_seed(SEED)
-    target = cast(trimesh.Trimesh, trimesh.load(HERE.parent / "datasets" / "shapes" / f"{shape}.obj", force="mesh"))
+    path = HERE.parent / "datasets" / "shapes" / f"{shape}.obj"
+    if not path.exists():
+        path = HERE.parent / "datasets" / "shapes_new" / f"{shape}.obj"
+    target = cast(trimesh.Trimesh, trimesh.load(path, force="mesh"))
     lo, hi = target.bounds
     pad = (hi - lo) * PADDING
     metrics = ShapeMetrics(target, (lo - pad).tolist(), (hi + pad).tolist(), device=device)

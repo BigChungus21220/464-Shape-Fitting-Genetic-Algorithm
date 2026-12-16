@@ -3,7 +3,7 @@ import os
 import numpy as np
 import trimesh
 
-OBJ_FOLDER = "../datasets/shapes"
+OBJ_FOLDERS = ["../datasets/shapes", "../datasets/shapes_new"]
 OUT_FOLDER = "data"          # rename your old data folder first (see below)
 
 
@@ -34,13 +34,17 @@ def smooth_sample(mesh, n=25000, crease_deg=45):
 
 
 os.makedirs(OUT_FOLDER, exist_ok=True)
-obj_files = sorted(glob.glob(os.path.join(OBJ_FOLDER, "*.obj")))
+obj_files = sorted(f for d in OBJ_FOLDERS for f in glob.glob(os.path.join(d, "*.obj")))
 
 if not obj_files:
-    print(f"ERROR: No .obj files found in: {os.path.abspath(OBJ_FOLDER)}")
+    print(f"ERROR: No .obj files found in: {OBJ_FOLDERS}")
 else:
     for obj_path in obj_files:
         name = os.path.splitext(os.path.basename(obj_path))[0]
+        out_path = os.path.join(OUT_FOLDER, f"{name}.xyzn")
+        if os.path.exists(out_path):  # keep existing samples so their .fit files stay valid
+            print(f"{name}: {out_path} exists, skipped")
+            continue
         mesh = trimesh.load(obj_path, force="mesh")
         assert isinstance(mesh, trimesh.Trimesh)
         mesh.merge_vertices()
@@ -55,6 +59,5 @@ else:
         points, normals = smooth_sample(mesh, 25000)
         # place each sample point's normal direction beside the points' coordinates
         xyzn = np.hstack((points, normals))
-        out_path = os.path.join(OUT_FOLDER, f"{name}.xyzn")
         np.savetxt(out_path, xyzn, fmt="%.6f")
         print(f"Saved -> {os.path.abspath(out_path)}")

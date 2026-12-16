@@ -75,5 +75,5 @@ def mesh_shape(shape):
 
 
 if __name__ == "__main__":
-    for s in sys.argv[1:] or ["dog", "hand", "pot", "rod", "sofa"]:
+    for s in sys.argv[1:] or ["dog", "hand", "pot", "rod", "sofa", "bunny", "chair", "statue"]:
         mesh_shape(s)
