@@ -6,7 +6,7 @@ import trimesh
 import isoext as ix
 from pathlib import Path
 
-from model import SDF
+from naive_sequence import SDF
 
 
 def remove_double_sided(mesh: trimesh.Trimesh) -> trimesh.Trimesh:

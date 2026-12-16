@@ -18,7 +18,7 @@ import trimesh
 from config import cfg
 from mesh_utils import reconstruct_sdf, remove_double_sided, resample_mesh, resample_mesh_edges
 from metrics import ShapeMetrics
-from model import SDF
+from naive_sequence import SDF
 from prune_loss import prune_nodes, sdf_loss_no_regularization
 
 

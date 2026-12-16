@@ -11,7 +11,7 @@ import json
 from metrics import ShapeMetrics
 import time
 from config import cfg
-from model import Population, SDF
+from population import Population, SDF
 from mesh_utils import reconstruct_sdf, remove_double_sided, resample_mesh, resample_mesh_edges
 
 def simpson_index(N: int, n: torch.Tensor):

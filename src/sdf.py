@@ -43,6 +43,14 @@ def fusedSdUnion(acc: torch.Tensor, d: torch.Tensor, s: torch.Tensor, k: torch.T
     h = torch.square(torch.clip(ka - torch.abs(sa - d), min=0.0))
     return s*(torch.minimum(sa, d) - h/(4.0*ka))
 
+@torch.compile(fullgraph=True, dynamic=True)
+def sdUnionInterpolant(d1: torch.Tensor, d2: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
+    """
+    (B,V), (B,V), (B,1) -> (B,V)
+    """
+    ka = torch.abs(k).clamp(min=1e-6)
+    return ((1.0 + (d2 - d1)/ka)*0.5).clip(0.0, 1.0)
+
 
 # https://iquilezles.org/articles/distfunctions/
 

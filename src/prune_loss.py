@@ -4,7 +4,7 @@ import math
 from collections.abc import Callable
 import torch
 from config import cfg
-from model import SDF
+from naive_sequence import SDF
 from utils import charbonnier_loss
 
 

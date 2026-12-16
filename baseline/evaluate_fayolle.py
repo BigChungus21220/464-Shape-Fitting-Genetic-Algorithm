@@ -36,7 +36,7 @@ from typing import Any, Callable, cast
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from model import SDF
+    from naive_sequence import SDF
 
 SHAPES = ["dog", "hand", "pot", "rod", "sofa"]
 PADDING = 0.05  # must match preproc.padding in config.yaml

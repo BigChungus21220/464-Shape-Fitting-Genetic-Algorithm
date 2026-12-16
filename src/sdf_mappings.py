@@ -2,7 +2,7 @@ import math
 import torch
 from dataclasses import replace
 
-from model import SDFNode
+from naive_sequence import SDFNode
 from sdf import sdBox, sdRingSegment, sdSegment, sdCappedCylinder, sdCappedCone, sdPoint, SdfType
 from utils import quat_apply, quat_multiply, quat_from_axis_angle, quat_between_vectors, quat_from_matrix
 

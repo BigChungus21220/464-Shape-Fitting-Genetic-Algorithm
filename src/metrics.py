@@ -6,7 +6,7 @@ import torch
 import trimesh
 
 from mesh_utils import reconstruct_sdf, remove_double_sided, resample_mesh
-from model import SDF
+from naive_sequence import SDF
 
 
 def winding_number(points: torch.Tensor, tris: torch.Tensor, point_chunk: int = 1024, tri_chunk: int = 8192) -> torch.Tensor:

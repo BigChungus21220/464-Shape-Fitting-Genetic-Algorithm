@@ -5,7 +5,7 @@ preproc:
     area: 500 # num vertices to sample from surface
     edges: 500 # number of vertices to sample from edges
     edge_bias: 2
-  padding: 0.05 # percent padding to add to reconstruction bounds
+  padding: 0.1 # percent padding to add to reconstruction bounds
 
 report:
   summary_count: 10 # number of top species to report

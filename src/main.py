@@ -5,8 +5,6 @@ import argparse
 from pathlib import Path
 from datetime import datetime
 import shutil
-import pstats
-import cProfile
 
 from config import cfg
 from train import run

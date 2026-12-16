@@ -1,4 +1,3 @@
-# crossover / mutation operators, gene definitions
 from __future__ import annotations
 import math
 from dataclasses import dataclass
@@ -10,7 +9,8 @@ import isoext as ix
 
 from config import cfg
 from sdf import sdBox, SdfType, SDF_FUNCS, fusedSdUnion
-from utils import quat_random, quat_multiply, quat_apply, quat_from_matrix, unique_indices, charbonnier_loss, quat_to_matrix
+from utils import quat_random, quat_multiply, quat_apply, quat_from_matrix, charbonnier_loss, quat_to_matrix
+from naive_sequence import SDF, SDFNode
 
 # functions taking a (B, V, 3) tensor of sample points, and n_params (B, 1, 1) tensors of input params returning a (B, V) tensor
 # function, n_params pairs
@@ -22,113 +22,6 @@ COLOR_STEP = 0.01
 GRAD_DESC_FIELDS = ("rotations", "translations", "inflates", "smoothings", "params")
 # every tensor indexed by node (N, ...)
 PER_NODE_FIELDS = ("func_ids", "signs", *GRAD_DESC_FIELDS)
-
-
-@dataclass
-class SDFNode(ix.sdf.SDFProtocol):
-    func: SdfType
-    rotation: torch.Tensor # (1, 1, 4)
-    translation: torch.Tensor # (1, 1, 3)
-    inflate: torch.Tensor # (1, 1)
-    smoothing: torch.Tensor # (1, 1)
-    sign: torch.Tensor # (1, 1)
-    params: torch.Tensor # (1, C, 1, 1)
-    
-    def __call__(self, p: torch.Tensor):
-        transformed = quat_apply(self.rotation, p) - self.translation
-        return (self.func(transformed, *self.params.unbind(1)) - self.inflate.abs())
-    
-    def to(self, to: torch.device | torch.dtype | None, other: torch.device | torch.dtype | None = None):
-        device = to if isinstance(to, torch.device) else (other if isinstance(other, torch.device) or other is None else None)
-        dtype = to if isinstance(to, torch.dtype) else (other if isinstance(other, torch.dtype) or other is None else None)
-        return SDFNode(
-            self.func,
-            self.rotation.to(device=device, dtype=dtype),
-            self.translation.to(device=device, dtype=dtype),
-            self.inflate.to(device=device, dtype=dtype),
-            self.smoothing.to(device=device, dtype=dtype),
-            self.sign.to(device=device, dtype=dtype),
-            self.params.to(device=device, dtype=dtype)
-        )
-        
-    def remap(self, target_func: SdfType) -> Self:
-        """Converts `self.func` to `target_func` using the best-fit geometric mapping."""
-        from sdf_mappings import SHAPE_MAPPERS
-        
-        if self.func is target_func:
-            return self
-        
-        return SHAPE_MAPPERS[(self.func, target_func)](self) # type: ignore
-
-    def serialize(self):
-        func_name = self.func.__name__
-        return {
-            "type": func_name,
-            "rotation": self.rotation.tolist(),
-            "translation": self.translation.tolist(),
-            "inflate": self.inflate.tolist(),
-            "smoothing": self.smoothing.tolist(),
-            "sign": self.sign.tolist(),
-            "params": self.params.tolist()
-        }
-    
-    @classmethod
-    def deserialize(cls, obj: dict[str, Any], device: torch.device | str, dtype: torch.dtype):
-        func = next((func for func, _, _ in SDF_FUNCS if func.__name__ == obj["type"]), None)
-        if func is None:
-            raise ValueError(f"No function matching type '{obj['type']}'")
-        dev = torch.device(device)
-        
-        rotation = torch.tensor(obj["rotation"], device=dev, dtype=dtype)
-        translation = torch.tensor(obj["translation"], device=dev, dtype=dtype)
-        inflate = torch.tensor(obj["inflate"], device=dev, dtype=dtype)
-        smoothing = torch.tensor(obj["smoothing"], device=dev, dtype=dtype)
-        sign = torch.tensor(obj["sign"], device=dev, dtype=dtype)
-        params = torch.tensor(obj["params"], device=dev, dtype=dtype)
-        
-        return cls(func, rotation, translation, inflate, smoothing, sign, params)
-        
-
-@dataclass
-class SDF(ix.sdf.SDFProtocol):
-    nodes: list[SDFNode]
-    color: torch.Tensor # (COLOR_DIM,)
-    
-    def __call__(self, p: torch.Tensor):
-        """Evaluates the function at verts, (..., 3) -> (...)"""
-        p_flat = p.flatten(end_dim=-2).unsqueeze(0)
-        sdf = self.nodes[0](p_flat)
-        for i in range(1, len(self.nodes)):
-            node = self.nodes[i]
-            sdf = fusedSdUnion(sdf, node(p_flat), node.sign.contiguous(), node.smoothing.contiguous())
-       
-        return sdf.reshape(p.shape[:-1])
-    
-    def to(self, to: torch.device | torch.dtype | None, other: torch.device | torch.dtype | None = None):
-        device = to if isinstance(to, torch.device) else (other if isinstance(other, torch.device) or other is None else None)
-        dtype = to if isinstance(to, torch.dtype) else (other if isinstance(other, torch.dtype) or other is None else None)
-        new_color = self.color.to(device=device, dtype=dtype)
-        new_nodes: list[SDFNode] = []
-        for node in self.nodes:
-            new_nodes.append(node.to(device, dtype))
-            
-        return SDF(new_nodes, new_color)
-    
-    def serialize(self):
-        """Converts to a json serializable object"""
-        return {
-            "nodes": [node.serialize() for node in self.nodes],
-            "color": self.color.tolist()
-        }
-    
-    @classmethod
-    def deserialize(cls, dict: dict[str, Any], device: torch.device | str, dtype: torch.dtype):
-        """Converts from a json object to an SDF"""
-        dev = torch.device(device)
-        return cls(
-            [SDFNode.deserialize(node_dict, dev, dtype) for node_dict in dict["nodes"]],
-            torch.tensor(dict["color"], device=dev, dtype=dtype)
-        )
 
 
 @dataclass

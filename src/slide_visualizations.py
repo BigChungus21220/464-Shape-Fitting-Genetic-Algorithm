@@ -2,7 +2,7 @@ from copy import deepcopy
 from typing import Any
 from pathlib import Path
 import json
-from model import SDF
+from naive_sequence import SDF
 from mesh_utils import reconstruct_sdf
 import torch
 import trimesh
