@@ -1,9 +1,9 @@
+import random
 import torch
 from dataclasses import dataclass, field
 import isoext as ix
 from typing import Any, Self
 import colorsys
-import random
 
 from sdf import SdfType, SDF_FUNCS, fusedSdUnion, sdUnionInterpolant
 from utils import quat_apply
@@ -19,7 +19,8 @@ class SDFNode(ix.sdf.SDFProtocol):
     params: torch.Tensor # (1, C, 1, 1)
     
     def __post_init__(self):
-        self.color = torch.zeros(3, device=self.rotation.device, dtype=self.rotation.dtype)
+        rng = random.Random(self.rotation[0,0,0].cpu().item())
+        self.color = torch.tensor(colorsys.hsv_to_rgb(rng.random(), 1.0, 1.0), device=self.rotation.device, dtype=self.rotation.dtype)
     
     def __call__(self, p: torch.Tensor):
         transformed = quat_apply(self.rotation, p) - self.translation
