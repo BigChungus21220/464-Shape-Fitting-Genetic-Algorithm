@@ -1,4 +1,7 @@
-# entry point: python src/main.py --help
+"""
+The fitting cli entry point
+Entry point: python src/main.py --help
+"""
 
 import torch
 import argparse
@@ -7,7 +10,7 @@ from datetime import datetime
 import shutil
 
 from config import cfg
-from train import run
+from fitting import run
 
 shapes = [
     'datasets/shapes/dog.obj',

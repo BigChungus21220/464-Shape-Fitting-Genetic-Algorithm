@@ -1,6 +1,7 @@
+"""AI generated mappings between different sdf types (from a human written specification for each mapping). Used for class mutation."""
+
 import math
 import torch
-from dataclasses import replace
 
 from naive_sequence import SDFNode
 from sdf import sdBox, sdRingSegment, sdSegment, sdCappedCylinder, sdCappedCone, sdPoint, SdfType

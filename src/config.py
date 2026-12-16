@@ -1,3 +1,5 @@
+"""Helper class which allows us to load a config file to the global context instead of passing settings between functions."""
+
 from typing import Any
 from pathlib import Path
 import yaml

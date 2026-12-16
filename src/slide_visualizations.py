@@ -1,3 +1,8 @@
+"""
+Helper script for generating visualizations used on the slides.
+Dog deconstruction, smooth boolean operation showcase
+"""
+
 from copy import deepcopy
 from typing import Any
 from pathlib import Path

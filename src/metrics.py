@@ -1,4 +1,4 @@
-# evaluation metrics: chamfer distance and volumetric IoU between a target mesh and an SDF
+""" evaluation metrics: chamfer distance and volumetric IoU between a target mesh and an SDF """
 
 from collections.abc import Sequence
 import numpy as np

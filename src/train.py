@@ -1,4 +1,7 @@
-# main genetic algorithm loop
+"""
+All the scafolding code / callbacks for running the training loop.
+Tracks metrics, saves models, implements training pipeline
+"""
 
 from typing import cast
 import random

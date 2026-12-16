@@ -1,3 +1,7 @@
+"""
+Helper functions for processing meshes. Used for preprocessing and reconstruction.
+"""
+
 from collections.abc import Sequence
 import numpy as np
 import torch

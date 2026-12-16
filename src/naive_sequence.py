@@ -1,3 +1,5 @@
+"""The naive implementation of the sdf sequence. Used for single individual reconstruction."""
+
 import random
 import torch
 from dataclasses import dataclass, field

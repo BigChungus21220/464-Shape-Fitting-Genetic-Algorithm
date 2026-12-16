@@ -1,3 +1,8 @@
+"""
+General math helpers.
+Torch shorthand functions & quaternion operations
+"""
+
 import torch
 import torch._dynamo.config
 torch._dynamo.config.fail_on_cache_limit_hit = False
@@ -7,15 +12,6 @@ torch._dynamo.config.cache_size_limit = 32
 def charbonnier_loss(value: torch.Tensor, eps: torch.Tensor | float) -> torch.Tensor:
     eps_t = torch.as_tensor(eps, device=value.device, dtype=value.dtype)
     return (torch.hypot(value, eps_t) - eps_t).clamp_min(0.0)
-
-def unique_indices(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """
-    Returns the indices of unique elements of x (no guaruntee on order of occurence) and the inverse mapping from x to the index list
-    """
-    unique_vals, inverse = torch.unique(x, return_inverse=True)
-    rep_idx = torch.empty(unique_vals.shape[0], dtype=torch.long, device=x.device)
-    rep_idx[inverse] = torch.arange(x.shape[0], device=x.device)
-    return rep_idx, inverse
 
 def norm(x: torch.Tensor) -> torch.Tensor:
     """

@@ -1,3 +1,7 @@
+"""Population abstraction.
+Implements the training loop and population operators
+"""
+
 from __future__ import annotations
 import math
 from dataclasses import dataclass

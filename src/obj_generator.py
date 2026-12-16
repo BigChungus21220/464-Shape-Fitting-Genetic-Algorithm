@@ -1,3 +1,5 @@
+"""Generates a colored model from a deconstruction file"""
+
 import argparse
 from pathlib import Path
 import json
