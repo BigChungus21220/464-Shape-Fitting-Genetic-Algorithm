@@ -20,7 +20,7 @@ base_config = Path("src/config.yaml")
 with base_config.open("r", encoding="utf-8") as f:
     base_cfg: dict[str, Any] = yaml.safe_load(f) or {}
 
-TRIALS = 1
+TRIALS = 3
 
 out_base = Path("ablations")
 out_base.mkdir(parents=True, exist_ok=True)
@@ -67,17 +67,6 @@ ablations: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
-shapes_subset = [
-    #'datasets/shapes/dog.obj',
-    #'datasets/shapes/hand.obj',
-    #'datasets/shapes/pot.obj',
-    #'datasets/shapes/rod.obj',
-    #'datasets/shapes/sofa.obj'
-    'datasets/shapes_new/chair.obj',
-    'datasets/shapes_new/bunny.obj',
-    'datasets/shapes_new/statue.obj'
-]
-
 failing: list[tuple[str, str]] = []
 for k in range(TRIALS):
     for i, (name, modification) in enumerate(ablations):
@@ -98,7 +87,7 @@ for k in range(TRIALS):
         
         print(f"Running Ablation {name} ({i+1}/{len(ablations)}), Trial {k+1}/{TRIALS}")
         # run fitting on each model
-        for j, shape in enumerate(shapes_subset):
+        for j, shape in enumerate(shapes):
             shape_path = Path(shape)
             model_folder = trial_folder  / shape_path.stem
             model_folder.mkdir(parents=True, exist_ok=True)

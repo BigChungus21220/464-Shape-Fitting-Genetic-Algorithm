@@ -16,12 +16,8 @@ from pathlib import Path
 
 FIELDS = ["trial", "chamfer-unpruned", "iou-unpruned", "chamfer-pruned", "iou-pruned"]
 
-
 def is_finite(x) -> bool:
     return isinstance(x, (int, float)) and math.isfinite(x)
-
-
-# ---------------------------------------------------------------- discovery
 
 def pick_timestamp(model_dir: Path, which: str) -> Path | None:
     """Earliest or latest timestamp folder of a model (folder names sort chronologically)."""
@@ -69,8 +65,6 @@ def mean_metrics(entries: list[dict | None] | None, n: int | None = None) -> tup
     return sum(e["chamfer"] for e in used)/len(used), sum(e["iou"] for e in used)/len(used), len(used)
 
 
-# ---------------------------------------------------------------- table rows
-
 def build_row(label: str, run_dir: Path, n: int | None) -> dict:
     """One table row for a run. Metrics that cannot be found are left empty."""
     row = {field: "" for field in FIELDS}
@@ -99,8 +93,6 @@ def write_table(path: Path, rows: list[dict]) -> None:
         writer.writeheader()
         writer.writerows(rows)
 
-
-# ---------------------------------------------------------------- main
 
 def main():
     parser = argparse.ArgumentParser(description="Build one metrics table per model from the ablation folders.")
