@@ -18,6 +18,8 @@ Install the requirements: `pip install -r requirements.txt`
 
 ## Usage
 
+To run the reconstruction run the fitting step then pruning step sequentially. The ablation and profiling steps are separate and not required. 
+
 ### Fitting:
 
 ```
