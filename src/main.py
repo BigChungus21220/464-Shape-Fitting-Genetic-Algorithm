@@ -36,9 +36,10 @@ def main():
     cfg.load(args.config)
     
     shape = SHAPE_NAMES.get(args.shape, args.shape)
-    print(f"shape: shape")
     if not Path(shape).exists() or shape is None:
         raise FileNotFoundError(f"{args.shape} is not a valid path or model shorthand")
+
+    print(f"shape: {shape}")
     
     # each run gets its own timestamped folder: <out_dir>/<YYYY-MM-DD_HH-MM-SS>/
     run_dir = Path(args.out_dir)/datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -50,9 +51,6 @@ def main():
         profile_path = Path(args.profile)
         profile_path.mkdir(exist_ok=True, parents=True)
         
-        #profiler = cProfile.Profile(builtins=False)
-        #profiler.enable()
-        
         with torch.profiler.profile(
             activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA],
             with_flops=True,
@@ -61,13 +59,6 @@ def main():
 
         print(prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=12))
 
-        #profiler.disable()
-
-        #stats = pstats.Stats(profiler)
-        #stats.sort_stats(pstats.SortKey.CUMULATIVE)
-
-        #stats.dump_stats(profile_path / "output.prof")
-        
     else:
         run(shape=shape, run_dir=run_dir)
 
