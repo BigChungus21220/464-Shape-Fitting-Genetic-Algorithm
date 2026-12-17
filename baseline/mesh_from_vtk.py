@@ -3,7 +3,7 @@
 His create_vtk_regular_grid.py generates C++ for the tree, compiles it and writes a VTK
 grid to /tmp (his axis-aligned clipping, no margin). This script adds Marching Cubes and
 writes out/obj/Fayolle_{shape}.obj.
-Run from baseline/:  python mesh_from_vtk.py [shape ...]
+This script was made with the help of Claude, only used to extract mesh
 """
 import subprocess
 import sys
@@ -48,7 +48,7 @@ def mesh_shape(shape):
     name = f"gen_{shape}"  # his script needs a plain file name and runs inside utils/
     generated = [HERE / "utils" / f"{name}.cpp", HERE / "utils" / name]
     for p in [vtk, *generated]:
-        p.unlink(missing_ok=True)  # never reuse output from an earlier run
+        p.unlink(missing_ok=True)
 
     subprocess.run(
         [sys.executable, "create_vtk_regular_grid.py", fit, expression, f"{name}.cpp", xyzn, str(vtk)],

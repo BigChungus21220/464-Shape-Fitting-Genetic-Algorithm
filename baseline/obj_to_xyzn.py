@@ -1,10 +1,12 @@
+"""This script was made with the help of Claude, only used to turn meshes into .xyzn files for F&P's input"""
+
 import glob
 import os
 import numpy as np
 import trimesh
 
 OBJ_FOLDERS = ["../datasets/shapes", "../datasets/shapes_new"]
-OUT_FOLDER = "data"          # rename your old data folder first (see below)
+OUT_FOLDER = "data"
 
 
 def smooth_sample(mesh, n=25000, crease_deg=45):
@@ -29,7 +31,7 @@ def smooth_sample(mesh, n=25000, crease_deg=45):
     pts, fidx = mesh.sample(n, return_index=True)
     bary = trimesh.triangles.points_to_barycentric(mesh.triangles[fidx], pts)
     nrm = np.einsum('ij,ijk->ik', bary, corner[fidx])
-    nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
     return pts, nrm
 
 
@@ -55,7 +57,7 @@ else:
             mesh = trimesh.Trimesh(mesh.vertices, mesh.faces[np.sort(keep)], process=True)
             trimesh.repair.fix_normals(mesh, multibody=True)
             print(f"{name}: removed duplicate faces")
-        # 25000 sample points best for RANSAC and CPU runtime
+        # 25000 sample points
         points, normals = smooth_sample(mesh, 25000)
         # place each sample point's normal direction beside the points' coordinates
         xyzn = np.hstack((points, normals))

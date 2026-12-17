@@ -5,30 +5,26 @@ This folder reproduces Fayolle & Pasko's method: https://github.com/fayolle/csg_
 `obj_to_xyzn.py`, `run_gp.py`, `mesh_from_vtk.py` and `evaluate_fayolle.py` were written for this project.
 
 ## Pre-check
-- Install the Python packages: `pip install -r requirements_baseline.txt`
-  (his own `requirements.txt` lists only numpy).
-- Put the target `.obj` files in `../datasets/shapes` or `../datasets/shapes_new`.
+- Linux or macOS, bash.
+- `cmake`, `make`, `g++`.
+- `pip install -r requirements_baseline.txt`
+- Target `.obj` files in `../datasets/shapes` or `../datasets/shapes_new`.
 
-## Shortcut: skip the build
+## Shortcut: skip the build (only if you want to test run_gp.py for creating trees from already segmented and fitted parts)
 
-The `.xyzn` files are in `data/` and the `.fit` files are in `out/ransac_segps/`.
-With those, you can start at step 3 (genetic programming) with no build. First create
-the output folders:
+`data/` has the `.xyzn` files and `out/ransac_segps/` the `.fit` files, so you can start at step 3:
 
 ```bash
 mkdir -p out/csg_trees out/logs out/obj
 ```
 
 - `gp/gp.py` reads a `.fit` and an `.xyzn` and writes
-  `{shape}_expression.txt` and `{shape}_primitives.txt`, which together define the CSG tree.
-- Shapes whose `.fit` contains cones crash in his unmodified
-  code because of an indexing bug in `ConePrimitive`. `run_gp.py` applies a runtime fix and
-  then calls his `gp.main`, so use it for all shapes.
-- `mesh_from_vtk.py` then turns the expression and `.fit` files into meshes in
-  `out/obj/` (step 4), clipped to the input point cloud's axis-aligned bounding box.
+  `{shape}_expression.txt` and `{shape}_primitives.txt`
+- `run_gp.py` applies a runtime fix for a crash that happens in his `gp.main`
+- `mesh_from_vtk.py` turns the expression and `.fit` files into meshes in
+  `out/obj/` (step 4)
 
 ## Steps
-Commands are for a bash shell (Linux). PowerShell users need to adapt them.
 
 ### 1. Build segmentation program
 ```bash
@@ -53,7 +49,7 @@ done
 ```
 
 ### 3. Genetic programming
-
+Use `run_gp.py` for all shapes.
 ```bash
 for s in dog hand pot rod sofa bunny chair statue; do
   nohup python -u run_gp.py out/ransac_segps/$s-segmented.fit data/$s.xyzn \
@@ -81,12 +77,9 @@ Cubes and writes `out/obj/Fayolle_{shape}.obj`. Temporary grid files are written
 and removed after they are read. Shapes with missing input files are skipped.
 
 ### 5. Evaluate (Chamfer distance and IoU)
-`evaluate_fayolle.py` reuses the metric code in `../src`,
-so run it from the main project's environment on a machine with a GPU. By default it wraps the CSG tree as an
-SDF and scores it with the same `ShapeMetrics` code as the GA (IoU from `sdf < 0`, Chamfer
-from a resolution-64 reconstruction of the SDF). The metric uses random samples (5,000
-surface points, 50,000 volume points); this script fixes the seed (`SEED = 0`) so results are
-reproducible.
+`evaluate_fayolle.py` reuses the metric code in `../src`.
+It wraps the CSG tree as an
+SDF and scores it with the same `ShapeMetrics` code as the GA.
 
 ```bash
 python evaluate_fayolle.py

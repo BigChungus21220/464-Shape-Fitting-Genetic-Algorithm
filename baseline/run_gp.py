@@ -1,3 +1,5 @@
+"""This wrapper was made with the help of Claude, only used to stop the gp from crashing"""
+
 import sys
 import numpy as np
 sys.path.insert(0, "gp")
