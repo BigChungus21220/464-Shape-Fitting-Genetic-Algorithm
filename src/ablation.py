@@ -30,26 +30,26 @@ out_base.mkdir(parents=True, exist_ok=True)
 # list of modifications to the base config for each ablation study
 ablations: list[tuple[str, dict[str, Any]]] = [
     ("base", {}),
-    #("no_resample", {
-    #    "preproc": { "resample": None, },
-    #    "setup": { "max_individuals_per_batch": 50 },
-    #    "report": {"save_every": None}
-    #}),
-    #("no_smoothing", {
-    #    "init": { "do_smoothing": False },
-    #    "loss": { "smoothing_weight": 0.0 }
-    #}),
-    #*[
-    #    (f"no_class_{name}", {
-    #        "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(len(SDF_FUNCS))] }
-    #    }) for (i, (_, _, name)) in enumerate(SDF_FUNCS)
-    #],
-    #("no_convert_mutation", {
-    #    "train": { "convert_p": 0.0 }
-    #}),
-    #("no_targeted_mutation", {
-    #    "train": { "targeted": None }
-    #}),
+    ("no_resample", {
+        "preproc": { "resample": None, },
+        "setup": { "max_individuals_per_batch": 50 },
+        "report": {"save_every": None}
+    }),
+    ("no_smoothing", {
+        "init": { "do_smoothing": False },
+        "loss": { "smoothing_weight": 0.0 }
+    }),
+    *[
+        (f"no_class_{name}", {
+            "init": { "func_weights": [0.0 if i == idx else 1.0 for idx in range(len(SDF_FUNCS))] }
+        }) for (i, (_, _, name)) in enumerate(SDF_FUNCS)
+    ],
+    ("no_convert_mutation", {
+        "train": { "convert_p": 0.0 }
+    }),
+    ("no_targeted_mutation", {
+        "train": { "targeted": None }
+    }),
     #("no_keep_best", {
     #    "train": { "keep_best": 0 }
     #}),
@@ -57,9 +57,9 @@ ablations: list[tuple[str, dict[str, Any]]] = [
     #    "train": { "fitness_sharing": False }
     #}),
     # for fair comparison, it makes sense to keep the post-processing stage
-    #("no_refinement", {
-    #    "train": { "refine": None }
-    #}),
+    ("no_refinement", {
+        "train": { "refine": None }
+    }),
     #("no_normal_loss", {
     #    "loss": { "normal_weight": 0.0 }
     #}),
