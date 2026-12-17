@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from naive_sequence import SDF
 
 SHAPES = ["dog", "hand", "pot", "rod", "sofa", "bunny", "chair", "statue"]
-PADDING = 0.05  # must match preproc.padding in config.yaml
+PADDING = 0.05 
 SEED = 0
 
 def load_target_metrics(shape: str, device: torch.device):
