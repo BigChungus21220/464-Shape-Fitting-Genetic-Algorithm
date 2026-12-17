@@ -46,7 +46,7 @@ python src/main.py dog -c configs/profiling.yaml -p profiles
 
 ```text
 .
-├─ baseline                 Fayolle and Pasko's [1] implementation
+├─ baseline                 Fayolle and Pasko's [1] implementation (read README_baseline.md to test)
 ├─ configs                  Extra configuration files
 ├─ datasets                 Shapes used for testing our method
 ├─ src
