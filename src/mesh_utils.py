@@ -14,9 +14,7 @@ from naive_sequence import SDF
 
 
 def remove_double_sided(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
-    """Some targets (e.g. sofa) are double-sided: every face appears twice with opposite
-    orientation, so face normals and winding numbers cancel. Drops the duplicates and
-    makes the orientation consistent. Returns the mesh unchanged if it has no duplicates.
+    """Removes double-sided faces. Returns the mesh unchanged if it has none.
     """
     _, keep = np.unique(np.sort(mesh.faces, axis=1), axis=0, return_index=True)
     if len(keep) == len(mesh.faces):
