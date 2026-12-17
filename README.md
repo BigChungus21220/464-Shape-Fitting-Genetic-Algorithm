@@ -58,3 +58,11 @@ python src/main.py dog -c configs/profiling.yaml -p profiles
 |  └─ config.yaml           Default configuration
 └─ requirements.txt         Pip requirements
 ```
+
+## References
+
+[1] P.-A. Fayolle and A. Pasko, “An evolutionary approach to the extraction of object construction trees from 3D point clouds,” Comput.-Aided Des., vol. 74, pp. 1–17, May 2016, doi: 10.1016/j.cad.2016.01.001.
+
+[2] A. Paszke et al., “PyTorch: An Imperative Style, High-Performance Deep Learning Library.” [Online]. Available: https://arxiv.org/abs/1912.01703
+
+[3] G. Cai, “isoext.” Sep. 2026. [Online]. Available: https://github.com/GuangyanCai/isoext
