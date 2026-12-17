@@ -59,6 +59,18 @@ python src/main.py dog -c configs/profiling.yaml -p profiles
 └─ requirements.txt         Pip requirements
 ```
 
+## Troubleshooting
+
+`isoext` might fail to compile due to missing a C++ compiler or failing to build because of CUDA 13.
+
+Install the prebuilt wheel instead:
+
+```bash
+pip install torch==2.6.0+cu126 --index-url https://download.pytorch.org/whl/cu126
+pip install isoext==1.0.0 --only-binary=isoext --extra-index-url https://guangyancai.github.io/isoext/whl/cu126
+pip install -r requirements.txt
+```
+
 ## References
 
 [1] P.-A. Fayolle and A. Pasko, “An evolutionary approach to the extraction of object construction trees from 3D point clouds,” Comput.-Aided Des., vol. 74, pp. 1–17, May 2016, doi: 10.1016/j.cad.2016.01.001.
